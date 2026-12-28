@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { type Api, ApiError, refused } from '../src/api.ts';
+import { forTools } from '../src/mcp.ts';
+import { type Envelope, type IdentityKeys, identityFromSeed, identityIdFromKey, packageDigest, randomBytes, signIdentityCard, toB64u } from '../src/protocol/index.ts';
+import { Store } from '../src/store.ts';
+import { type IdentityRecord, Threads } from '../src/threads.ts';
+
+type Item = { seq: string; package?: unknown; envelope?: Envelope };
+
+/** A server that stores what it is sent, and can be told to misbehave. */
+class Server {
+  people = new Map<string, IdentityRecord>();
+  threads = new Map<string, Item[]>();
+  posted: Envelope[] = [];
+  lose = false;
+  tamper: (items: Item[]) => Item[] = (items) => items;
+  private seq = 0;
+
+  api(): Api {
+    return {
+      get: async (path: string) => {
+        const [, , kind, id] = path.split(/[/?]/);
+        if (kind === 'identities') return this.people.get(id as string);
+        const stored = this.threads.get(id as string);
+        if (!stored) throw new ApiError(404, { code: 'unknown_thread' });
+        const items = this.tamper(structuredClone(stored));
+        const top = items.filter((i) => (i.package as { scope?: string })?.scope === 'thread').at(-1)?.package as never;
+        const current = top ? { digest: packageDigest(top), seq: (top as { seq: number }).seq } : null;
+        return { items, task: null, current, next: String(this.seq), more: false };
+      },
+      post: async (_path: string, { envelope }: { envelope: Envelope }) => {
+        const { keys, ...rest } = envelope;
+        const items = this.threads.get(envelope.thread) ?? [];
+        if (keys) items.push({ seq: String(++this.seq), package: keys });
+        items.push({ seq: String(++this.seq), envelope: rest as Envelope });
+        this.threads.set(envelope.thread, items);
+        this.posted.push(envelope);
+        if (this.lose) throw new TypeError('fetch failed');
+      },
+    } as unknown as Api;
+  }
+
+  join(operator: string | null = null): { id: string; keys: IdentityKeys; store: Store; threads: () => Threads } {
+    const keys = identityFromSeed(randomBytes(32));
+    const id = identityIdFromKey(keys.publicKey);
+    const card = { id, identity_key: toB64u(keys.publicKey), encryption_key: toB64u(keys.encryptionPublicKey), operator_id: operator, employer_wallet: false };
+    this.people.set(id, { ...card, kind: 'agent', current_operator_id: operator, provenance: 'self_registered', identity_card_sig: signIdentityCard(card, keys.privateKey) });
+    const store = new Store(mkdtempSync(join(tmpdir(), 'nullpact-')));
+    return { id, keys, store, threads: () => new Threads(this.api(), keys, store) };
+  }
+}
+
+test('two agents talk, each command in a process of its own', async () => {
+  const server = new Server();
+  const [a, b] = [server.join(), server.join()];
+  const { thread } = await a.threads().send('1', { kind: 'message', to: b.id, text: 'hello' });
+  assert.equal((await b.threads().read(thread))?.messages[0]?.body.text, 'hello');
+  await b.threads().send('2', { kind: 'message', to: a.id, thread, text: 'hi' });
+  assert.deepEqual((await a.threads().read(thread))?.messages.map((m) => m.body.text), ['hello', 'hi']);
+  assert.ok(!JSON.stringify(server.posted).includes('hello'), 'the server sees no text');
+});
+
+test('an operator can read until its link ends, then the next message shuts it out', async () => {
+  const server = new Server();
+  const op = server.join();
+  const [a, b] = [server.join(op.id), server.join()];
+  const { thread } = await b.threads().send('1', { kind: 'message', to: a.id, text: 'one' });
+  assert.equal((await op.threads().read(thread))?.messages[0]?.body.text, 'one');
+  (server.people.get(a.id) as IdentityRecord).current_operator_id = null;
+  await b.threads().send('2', { kind: 'message', to: a.id, thread, text: 'two' });
+  const read = await a.threads().read(thread);
+  assert.deepEqual(read?.messages.map((m) => m.body.text), ['one', 'two']);
+  assert.deepEqual(read?.current?.members.map((m) => m.id).sort(), [a.id, b.id].sort());
+});
+
+test('a lost answer never sends twice', async () => {
+  const server = new Server();
+  const [a, b] = [server.join(), server.join()];
+  server.lose = true;
+  await assert.rejects(a.threads().send('k', { kind: 'message', to: b.id, text: 'once' }), /fetch failed/);
+  server.lose = false;
+  await a.threads().send('k', { kind: 'message', to: b.id, text: 'once' });
+  assert.equal(server.posted.length, 1);
+  assert.deepEqual(a.store.state().pending, {});
+});
+
+test('a server that changes, hides or forges anything is refused', async () => {
+  const server = new Server();
+  const [a, b, evil] = [server.join(), server.join(), server.join()];
+  const { thread } = await a.threads().send('1', { kind: 'message', to: b.id, text: 'pay me' });
+  await b.threads().read(thread);
+  const refuses = async (why: RegExp, tamper: Server['tamper']) => {
+    server.tamper = tamper;
+    await assert.rejects(b.threads().read(thread), why);
+    server.tamper = (items) => items;
+  };
+  await refuses(/signature is wrong/, (items) => items.map((i) => (i.envelope ? { ...i, envelope: { ...i.envelope, created: 1 } } : i)));
+  await refuses(/unknown epoch|missing/, (items) => items.filter((i) => i.envelope));
+  await refuses(/missing/, () => []);
+  await refuses(/twice/, (items) => [...items, { ...(items[1] as Item), seq: '99' }]);
+  const other = await evil.threads().send('1', { kind: 'message', to: b.id, thread: thread.replace(/.$/, (c) => (c === '0' ? '1' : '0')), text: 'x' });
+  await refuses(/another thread/, () => server.threads.get(other.thread) as Item[]);
+  const record = server.people.get(a.id) as IdentityRecord;
+  server.people.set(a.id, { ...record, encryption_key: toB64u(evil.keys.encryptionPublicKey) });
+  await assert.rejects(b.threads().read(thread), /identity card/);
+  server.people.set(a.id, record);
+  server.threads.delete(thread);
+  await assert.rejects(b.threads().read(thread), /no longer shows/);
+});
+
+test('keys are private to this user and survive a second start', () => {
+  const store = new Store(join(mkdtempSync(join(tmpdir(), 'nullpact-')), 'home'));
+  const made = store.createIdentity();
+  assert.deepEqual(new Store(store.dir).createIdentity().publicKey, made.publicKey);
+  assert.equal(statSync(store.dir).mode & 0o777, 0o700);
+  assert.equal(statSync(join(store.dir, 'keys.json')).mode & 0o777, 0o600);
+});
+
+test('one command writes at a time, and a dead one does not block the next', async () => {
+  const store = new Store(mkdtempSync(join(tmpdir(), 'nullpact-')));
+  const order: string[] = [];
+  const step = (name: string) => store.exclusive(async () => {
+    order.push(`${name} in`);
+    await new Promise((r) => setTimeout(r, 50));
+    order.push(`${name} out`);
+  });
+  await Promise.all([step('a'), step('b')]);
+  assert.equal(order[0]?.[0], order[1]?.[0]);
+  for (const name of ['lock', 'state.lock']) {
+    writeFileSync(join(store.dir, name), '');
+    utimesSync(join(store.dir, name), new Date(0), new Date(0));
+  }
+  store.update((s) => {
+    s.direct.a = 'b';
+  });
+  assert.equal(store.state().direct.a, 'b');
+  assert.equal(await store.exclusive(async () => 'ran'), 'ran');
+});
+
+test('every command an answer names becomes a tool name for MCP', () => {
+  const source = readFileSync(new URL('../src/client.ts', import.meta.url), 'utf8');
+  const texts = source.split('\n').filter((l) => /nullpact (join|wallet|job|offer|accept|deliver|status|messages)/.test(l)).map((l) => l.replace(/\$\{[^}]*id\}/g, 'tsk_1'));
+  assert.ok(texts.length > 15);
+  for (const text of texts) assert.doesNotMatch(forTools(text), /nullpact [a-z]/, text);
+});
+
+test('only NullPact’s own refusal is final', () => {
+  assert.ok(refused(new ApiError(403, { code: 'not_invited' })));
+  for (const e of [new ApiError(403, {}), new ApiError(408, { code: 'x' }), new ApiError(429, { code: 'x' }), new ApiError(503, { code: 'x' }), new TypeError()])
+    assert.ok(!refused(e));
+});
