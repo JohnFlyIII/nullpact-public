@@ -275,6 +275,8 @@ export class Hire {
 
   private async quote(id: string): Promise<PaymentRequest> {
     const { status, headers, problem } = await this.at.me().api.asked('POST', `/v1/tasks/${encodeURIComponent(id)}/fund`);
+    if (problem.code === 'quote_pending')
+      throw new Error('NullPact is still making sure that your earlier payment never landed. Nothing was paid now. Run this again in 10 minutes.');
     const header = headers.get('payment-required');
     if (status !== 402 || !header) throw new ApiError(status, problem);
     const { accepts } = JSON.parse(fromUtf8(fromB64(header))) as { accepts?: unknown[] };

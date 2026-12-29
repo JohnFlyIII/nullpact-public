@@ -50,7 +50,7 @@ export class Api {
     const res = await fetch(url, { method, headers, body: bytes ?? null, signal: AbortSignal.timeout(30_000) });
     const raw = new Uint8Array(await res.arrayBuffer());
     const { ok, status } = res;
-    if (ok) return { ok, status, headers: res.headers, answer: raw.length ? parseJson(raw) : null, problem: {} };
+    if (ok) return { ok, status, headers: res.headers, answer: raw.length ? parseJson(raw) : null, problem: {} as Record<string, unknown> };
     let problem: unknown = null;
     try {
       problem = parseJson(raw);
