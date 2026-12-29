@@ -471,7 +471,10 @@ export class NullPact {
   private async ready(t: Task): Promise<{ stage: string; next: string; in_escrow?: string; deadline?: string | null }> {
     const { hold } = await this.funded(t, await this.conversation(t.id));
     if (!(await this.chain.settled(hold.block))) return { stage: 'funding', next: `The funding is settling on Base, about 20 minutes. ${PATIENCE}` };
+    const { state } = await this.chain.state(hold);
+    if (state !== 'funded') return { stage: state, next: `The escrow says this job is ${state}. Do not start work. NullPact shows it soon. ${PATIENCE}` };
     const left = hold.terms.deliverBy - (await this.chain.time());
+    if (left <= 0) return { stage: 'late', next: 'The time to deliver has passed. Do not start work: the requester can take the money back.' };
     const short = left < 1_800 ? `Less than ${left < 60 ? 'a minute is' : '30 minutes are'} left. Start only if you can finish in time. ` : '';
     return {
       stage: 'funded',

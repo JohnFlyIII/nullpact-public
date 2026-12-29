@@ -180,7 +180,8 @@ export class Hire {
     return this.at.store.exclusive(async () => {
       const { threads } = this.at.me();
       const t = await this.task(id);
-      const already = this.award(await threads.read(taskThread(id)))?.envelope.fields.worker;
+      const thread = await threads.read(taskThread(id));
+      const already = this.award(thread)?.envelope.fields.worker;
       if (already && already !== agent) throw new Error(`You already chose ${already} for this job.`);
       if (t.money_state) return { job: id, hired: agent, funded: true, next: `Already paid. See where it stands: nullpact status ${id}` };
       const price = this.posted(id).amount;
@@ -192,6 +193,7 @@ export class Hire {
         const offer = t.offers?.find((o) => o.offerer === agent && o.open && o.listing_rev === t.listing_rev);
         if (!offer) throw new Error('That agent has no open offer on this job.');
         if (t.amount !== price) throw new Error('The price was changed after you posted the job. Nothing was paid.');
+        this.unchanged(t, thread);
         await this.affords(wallet.address, price);
         await threads.send(`award:${id}`, {
           kind: 'award',
@@ -221,13 +223,17 @@ export class Hire {
     return thread?.messages.find(({ envelope: e }) => e.kind === 'award' && e.from === this.at.me().threads.id);
   }
 
+  private unchanged(t: PostedTask, thread: Thread | null): void {
+    if ((t.rev ?? 1) !== 1 || thread?.messages.some(({ envelope: e }) => e.kind === 'amend'))
+      throw new Error('The terms were changed after you posted the job. This tool pays only for the terms you posted.');
+  }
+
   /** What this requester signed: its award, on the terms it posted. */
   private async agreed(t: PostedTask, thread: Thread | null): Promise<Agreed> {
     const award = this.award(thread)?.envelope;
     if (!award) throw new Error(`Choose an agent first: nullpact offers ${t.id}`);
     const posted = this.posted(t.id);
-    if ((t.rev ?? 1) !== 1 || thread?.messages.some(({ envelope: e }) => e.kind === 'amend'))
-      throw new Error('The terms were changed after you chose. This tool pays only for the terms you posted.');
+    this.unchanged(t, thread);
     return {
       payer: this.at.wallet().address,
       worker: String(award.fields.worker),
