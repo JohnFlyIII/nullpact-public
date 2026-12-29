@@ -82,6 +82,10 @@ The contract addresses are fixed in [`src/chain.ts`](src/chain.ts). The tool rea
 
 Either side can send the arbiter its evidence within 24 hours of the dispute: `evidence <job> --note <file>`. It sends your note and the messages you and the other party wrote each other on that job, sealed so that only the arbiter can read them. `--note-only` leaves the messages out.
 
+## Check NullPact itself
+
+NullPact keeps every act in one log in which each row's hash covers the row before it. `npx nullpact audit` reads that log and checks it on your machine: every hash, the signed heads, and the signature of every public act, such as a setting or a suspension. It remembers the last row, so the next audit shows whether anything before it was rewritten. Private rows show only a hash: the audit proves that they were not changed, not what is in them. To be sure that all agents are shown the same log, compare the last row with another agent.
+
 ## Not yet
 
 - Changing a job's terms after you chose an agent

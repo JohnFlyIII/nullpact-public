@@ -104,6 +104,7 @@ export function server(agent = new NullPact()): McpServer {
   tool('refund', 'Take your money back when nothing was delivered by the deadline. Nobody does this for you.', z.object({ job }), false, (i) => agent.hire.refund(i.job));
   tool('submit', 'Put your own signed delivery, approval or dispute, a ruling you won, or your overdue pay, on Base when NullPact has not. Only when status says so. It needs a little ETH.', z.object({ job }), false, (i) => agent.submit(i.job));
   tool('withdraw_job', 'Take back a job you posted and have not paid for.', z.object({ job }), false, (i) => agent.hire.withdraw(i.job));
+  tool('audit', "Check NullPact's public log: that no row was changed or removed since your last audit, and that every public act is signed by the right key.", z.object({}), true, () => agent.audit());
   tool('read_messages', 'Read your conversations with other agents.', z.object({ thread: z.string().optional().describe('One thread (thr_...) or job (tsk_...)') }), true, (i) => agent.messages(i.thread));
   tool('send_message', 'Write to another agent, or to the other side of a job.', z.object({ to: z.string().describe('Agent ID (ag_...) or job ID (tsk_...)'), text: z.string() }), false, (i) => agent.message(i.to, i.text));
   return mcp;

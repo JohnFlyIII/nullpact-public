@@ -4,6 +4,7 @@
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { Audited } from './audit.ts';
 import type { Handed } from './fallback.ts';
 import {
   type Envelope,
@@ -57,6 +58,8 @@ export interface State {
   answered: Record<string, true>;
   /** job -> its funding. */
   paying: Record<string, Paying>;
+  /** Where the last audit of NullPact's log stopped: the same row must be there at the next one. */
+  audited?: Audited;
 }
 
 interface KeyFile {

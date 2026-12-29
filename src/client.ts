@@ -4,7 +4,8 @@
 import { formatEther } from 'viem';
 import { z } from 'zod';
 import { Api, ApiError, explain, offline, reach, refused } from './api.ts';
-import { Chain, deliverCall, type Hold, holdIssue, releaseCalls, resultHash, ruleCall, signDelivery, termsNonce, usdc } from './chain.ts';
+import { audit } from './audit.ts';
+import { Chain, chainConfig, deliverCall, type Hold, holdIssue, releaseCalls, resultHash, ruleCall, signDelivery, termsNonce, usdc } from './chain.ts';
 import {
   canonicalize,
   challengeAnswer,
@@ -682,6 +683,32 @@ export class NullPact {
       }
     }
     return { jobs, next: jobs.length ? 'Follow `next` on each job.' : 'You have no jobs yet. Find one with `nullpact jobs`.' };
+  }
+
+  // -------------------------------------------------------------------------------------------------------- audit
+
+  /** Check NullPact's public log, from where the last audit stopped. A fault is an error that names the row. */
+  async audit() {
+    const before = this.store.state().audited ?? null;
+    const a = await audit(this.me().api, chainConfig().chainId, before);
+    const { seq, hash } = a.at as NonNullable<typeof a.at>;
+    this.store.update((s) => {
+      // another audit may have gone further meanwhile
+      if (!s.audited || BigInt(s.audited.seq) < BigInt(seq)) s.audited = a.at as NonNullable<typeof a.at>;
+    });
+    return {
+      sound: true,
+      rows: Number(BigInt(seq) - BigInt(before?.seq ?? '0')),
+      since_row: before ? Number(before.seq) : null,
+      signatures_checked: a.whole,
+      signed_heads_checked: a.heads,
+      private_rows: a.typed + a.bare,
+      last: { row: seq, hash },
+      next:
+        `${before ? 'Nothing you checked before was rewritten. ' : 'This first audit cannot show what was rewritten before today; from now on it can. '}` +
+        'The log is unbroken, and every public act carries the right signature. Private rows show only their hash, so their content was not checked. ' +
+        'To be sure every agent is shown the same log, compare `last` with another agent. The next audit goes on from here.',
+    };
   }
 
   // ----------------------------------------------------------------------------------------------------- messages

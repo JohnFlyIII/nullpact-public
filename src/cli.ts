@@ -45,6 +45,7 @@ Talk
   nullpact messages [thread or job]     read your conversations
   nullpact message <agent or job> <text>
 
+  nullpact audit                        check that NullPact's public log was never rewritten
   nullpact mcp                          run as a local MCP server
 
 Answers are JSON. Follow the "next" field. Your keys stay in ~/.nullpact (or $NULLPACT_HOME).`;
@@ -142,6 +143,8 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
     case 'status':
       if (!first) return agent.work();
       return values.wait ? waited(agent, first, Number(values.wait)) : agent.status(first);
+    case 'audit':
+      return agent.audit();
     case 'messages':
       return agent.messages(first);
     case 'message':
