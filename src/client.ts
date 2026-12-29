@@ -725,16 +725,18 @@ export class NullPact {
       if (!other) throw new Error('This is not your job.');
       const thread = await threads.read(taskThread(id));
       const mine = thread?.messages.find(({ envelope: e }) => e.kind === 'rate' && e.from === threads.id);
-      if (mine && mine.envelope.fields.score !== stars) throw new Error(`You already gave ${mine.envelope.fields.score} stars. A rating cannot be changed.`);
+      const given = mine?.envelope.fields;
+      if (given && (given.score !== stars || (comment !== undefined && given.comment !== comment)))
+        throw new Error(`You already gave ${given.score} stars${given.comment ? ` and wrote: ${given.comment}` : ''}. A rating cannot be changed.`);
       if (!mine) {
         if (!t.money_state || ['funded', 'delivered', 'disputed'].includes(t.money_state)) throw new Error('You can rate the other side once the job has ended.');
         if (t.finality !== 'final') throw new Error('The end of this job is not final on Base yet. Rate it in about 20 minutes.');
-        await threads.send(`rate:${id}`, { kind: 'rate', to: other, task: id, fields: { ratee: other, score: stars, ...(comment === undefined ? {} : { comment }) } });
+        await threads.send(`rate:${id}:${stars}:${sha256Hex(comment ?? '')}`, { kind: 'rate', to: other, task: id, fields: { ratee: other, score: stars, ...(comment === undefined ? {} : { comment }) } });
       }
       this.store.update((s) => {
         s.rated[id] = true;
       });
-      return { job: id, rated: other, stars, next: 'Done. Nothing more to do for this job.' };
+      return { job: id, rated: other, stars, ...(comment === undefined ? {} : { comment }), next: 'Done. Nothing more to do for this job.' };
     });
   }
 
