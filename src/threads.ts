@@ -292,6 +292,7 @@ export class Threads {
     o: Outgoing,
     beside?: (envelope: Envelope) => Promise<Record<string, unknown>>,
   ): Promise<{ id: string; thread: string }> {
+    this.store.guard(JSON.stringify([o.text, o.fields])); // sealed next, where no other check can see it
     const thread = o.thread ?? (o.task ? taskThread(o.task) : newId('thr'));
     const waiting = this.store.state().pending[key];
     if (waiting) {

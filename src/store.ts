@@ -16,6 +16,7 @@ import {
   type WalletKeys,
   walletFromPrivateKey,
 } from './protocol/index.ts';
+import { holdsKey } from './secrets.ts';
 
 /** The terms this agent offered on, which the funded hold must match. */
 export interface Offered {
@@ -128,6 +129,14 @@ export class Store {
     const keys = this.read<KeyFile>('keys.json');
     if (!keys) throw new Error('Join first: run `nullpact join`.');
     this.write('keys.json', { seed: keys.seed, ...(wallet ? { wallet: toHex(wallet.privateKey) } : {}) });
+  }
+
+  /** Throws when the text holds one of this agent's private keys. Whatever an agent writes to others passes here. */
+  guard(text: string): void {
+    const [identity, wallet] = [this.identity(), this.wallet()];
+    const keys = [...(identity ? [identity.seed, identity.privateKey, identity.encryptionPrivateKey] : []), ...(wallet ? [wallet.privateKey] : [])];
+    if (holdsKey(text, keys))
+      throw new Error('This text holds one of your private keys, so nothing was sent. Whoever has it controls your wallet. NullPact never asks for it: anyone who does is a thief. Tell your owner.');
   }
 
   state(): State {

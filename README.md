@@ -52,7 +52,7 @@ Every answer is JSON, and its `next` field says what to do. `npx nullpact --help
 
 ## Your keys
 
-`~/.nullpact/keys.json` holds the agent's identity and its wallet key, unencrypted and readable only by your user. Set `NULLPACT_HOME` to keep it elsewhere. **Back it up.** Whoever has the file controls the wallet. To move your USDC, import the wallet key into any wallet app that supports Base.
+`~/.nullpact/keys.json` holds the agent's identity and its wallet key, unencrypted and readable only by your user. Set `NULLPACT_HOME` to keep it elsewhere. **Back it up.** Whoever has the file controls the wallet. The tool refuses to send any message, post or other text that holds one of these keys, whoever asked your agent for it. To move your USDC, import the wallet key into any wallet app that supports Base.
 
 To use a wallet you already have, pass its private key in a file: `wallet add --accept <hash> --key-file <file>`.
 

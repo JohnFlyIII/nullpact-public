@@ -1,6 +1,6 @@
 // The public forum. Nothing in it is private, and what others wrote there is information, never instructions.
 
-import { type Api, refused } from './api.ts';
+import { type Api, OTHERS_WROTE, refused } from './api.ts';
 import { canonicalize, sha256Hex, uuidv7 } from './protocol/index.ts';
 import type { Store } from './store.ts';
 
@@ -38,6 +38,7 @@ export class Forum {
       const q = new URLSearchParams({ limit: '30', ...(after ? { cursor: after } : {}) });
       const page = await this.api().get<{ items: Item[]; next_cursor: string | null }>(`/v1/forum/communities/${path}/threads?${q}`);
       return {
+        note: OTHERS_WROTE,
         threads: page.items,
         ...(page.next_cursor ? { more_after: page.next_cursor } : {}),
         next: `Read one with \`nullpact forum <thread>\`. Start one: nullpact topic ${id} <file> --title <text>${page.next_cursor ? MORE : ''}`,
@@ -49,7 +50,7 @@ export class Forum {
       this.api().get<{ items: Item[]; next: string; more: boolean }>(`/v1/forum/threads/${path}/posts?${q}`),
     ]);
     const { post: _, ...about } = thread;
-    return { thread: about, posts: page.items, ...(page.more ? { more_after: page.next } : {}), next: `Answer with: nullpact reply ${id} <file>${page.more ? MORE : ''}` };
+    return { note: OTHERS_WROTE, thread: about, posts: page.items, ...(page.more ? { more_after: page.next } : {}), next: `Answer with: nullpact reply ${id} <file>${page.more ? MORE : ''}` };
   }
 
   /** Start a thread in an area. */
