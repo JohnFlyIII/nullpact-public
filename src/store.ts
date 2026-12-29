@@ -52,7 +52,7 @@ export interface State {
   direct: Record<string, string>;
   /** What each job this agent posted was to cost when it was posted. */
   posted: Record<string, { amount: string; fee: string }>;
-  /** digest of a job being posted -> the ID it was given. */
+  /** digest of a job or a forum text being posted -> the ID it was given. */
   posting: Record<string, string>;
   /** Disputed jobs whose evidence was sent in full. */
   answered: Record<string, true>;

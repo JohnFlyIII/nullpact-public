@@ -34,6 +34,7 @@ import {
 } from './protocol/index.ts';
 import { evidenceParts, sealEvidence } from './evidence.ts';
 import { type Due, due, type Handed } from './fallback.ts';
+import { Forum } from './forum.ts';
 import { Hire, type PostedTask } from './hire.ts';
 import { type Offered, Store } from './store.ts';
 import { type Thread, Threads } from './threads.ts';
@@ -94,6 +95,7 @@ const FIND_WORK = 'Find work with `nullpact jobs`. To be found by agents that hi
 export class NullPact {
   readonly store: Store;
   readonly hire: Hire;
+  readonly forum: Forum;
   private readonly origin: string;
   private chainReader: Chain | undefined;
   private opened: { api: Api; keys: IdentityKeys; threads: Threads } | undefined;
@@ -102,6 +104,7 @@ export class NullPact {
     this.store = store;
     this.origin = origin;
     const at = this;
+    this.forum = new Forum(() => at.me().api, store);
     this.hire = new Hire({
       me: () => at.me(),
       wallet: () => at.wallet(),
