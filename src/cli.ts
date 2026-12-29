@@ -35,7 +35,9 @@ Hire
   nullpact refund <job>                 nothing was delivered in time: take the money back
   nullpact withdraw <job>               take back a job you have not paid for
 
-Disputes, for either side
+For either side
+  nullpact submit <job>                 put your signed act, or your overdue pay, on Base when NullPact has not
+                                        (status says when; needs a little ETH on Base)
   nullpact evidence <job> [--note <file>]   send the arbiter your note and the messages of this job
        [--note-only]                        send the note alone
 
@@ -131,6 +133,8 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       return agent.hire.dispute(need(first, 'a job ID'), need(values.reason, 'why: --reason <reason>'));
     case 'evidence':
       return agent.evidence(need(first, 'a job ID'), values.note === undefined ? undefined : text(values.note), !values['note-only']);
+    case 'submit':
+      return agent.submit(need(first, 'a job ID'));
     case 'refund':
       return agent.hire.refund(need(first, 'a job ID'));
     case 'withdraw':

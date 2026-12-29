@@ -4,6 +4,7 @@
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { Handed } from './fallback.ts';
 import {
   type Envelope,
   fromHex,
@@ -40,6 +41,8 @@ export interface Paying {
 }
 
 export interface State {
+  /** job -> what this agent signed last for it. */
+  handed: Record<string, Handed>;
   jobs: Record<string, Offered>;
   pending: Record<string, Pending>;
   /** thread -> epoch number -> digest: an epoch once verified may never change or disappear. */
@@ -123,7 +126,7 @@ export class Store {
   }
 
   state(): State {
-    return { jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, answered: {}, ...this.read<Partial<State>>('state.json') };
+    return { handed: {}, jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, answered: {}, ...this.read<Partial<State>>('state.json') };
   }
 
   update(change: (state: State) => void): void {

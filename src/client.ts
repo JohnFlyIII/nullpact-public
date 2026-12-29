@@ -2,8 +2,8 @@
 // answer says what to do next.
 
 import { formatEther } from 'viem';
-import { Api, ApiError, reach, refused } from './api.ts';
-import { Chain, type Hold, holdIssue, resultHash, signDelivery, termsNonce, usdc } from './chain.ts';
+import { Api, ApiError, explain, reach, refused } from './api.ts';
+import { Chain, deliverCall, type Hold, holdIssue, releaseCalls, resultHash, signDelivery, termsNonce, usdc } from './chain.ts';
 import {
   canonicalize,
   challengeAnswer,
@@ -30,6 +30,7 @@ import {
   walletFromPrivateKey,
 } from './protocol/index.ts';
 import { evidenceParts, sealEvidence } from './evidence.ts';
+import { type Due, due, type Handed } from './fallback.ts';
 import { Hire, type PostedTask } from './hire.ts';
 import { type Offered, Store } from './store.ts';
 import { type Thread, Threads } from './threads.ts';
@@ -65,6 +66,8 @@ interface Task extends Listing {
 const when = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString() : null);
 const money = (micro: string) => `${usdc(BigInt(micro))} USDC`;
 const PAID = new Set(['confirmed', 'released', 'released_unruled', 'released_default']);
+/** Stages in which something this agent signed, or its payment, may still be on its way to Base. */
+const UNSETTLED = new Set(['delivered', 'accepted', 'in_review', 'to_review', 'disputed']);
 const PATIENCE = 'This is normal. Check again later with `status`.';
 
 export interface JobStatus {
@@ -95,6 +98,7 @@ export class NullPact {
       get chain() {
         return at.chain;
       },
+      handOver: (id, handed, give) => at.handOver(id, handed, give),
       disputed: (id) => at.disputed(id),
       store,
     });
@@ -431,16 +435,30 @@ export class NullPact {
         const { state } = await this.chain.state(hold);
         if (state !== 'funded') throw new Error(`The escrow says this job is ${state}.`);
         if (hold.terms.deliverBy <= (await this.chain.time())) throw new Error('The time to deliver has passed.');
-        await threads.send(
-          `deliver:${receipt.quote}`,
-          { kind: 'deliver', to: t.requester, task: id, fields: { quote: receipt.quote }, text },
-          async (envelope) => {
-            const envelope_digest = sha256Hex(envelopeSigningInput(envelope));
-            const result = resultHash({ payment_hash: hold.hash, task: id, rev, envelope: envelope.id, envelope_digest });
-            return { delivery: await signDelivery(this.chain.cfg, wallet, hold, result) };
-          },
+        const { captureDeadline: by } = hold.terms;
+        const release = { ...releaseCalls(hold), by, ends: hold.payment.authorizationExpiry };
+        const at = await this.chain.time();
+        await this.handOver(id, null, () =>
+          threads.send(
+            `deliver:${receipt.quote}`,
+            { kind: 'deliver', to: t.requester, task: id, fields: { quote: receipt.quote }, text },
+            async (envelope) => {
+              const envelope_digest = sha256Hex(envelopeSigningInput(envelope));
+              const result = resultHash({ payment_hash: hold.hash, task: id, rev, envelope: envelope.id, envelope_digest });
+              const delivery = await signDelivery(this.chain.cfg, wallet, hold, result);
+              const call = deliverCall(hold, result, delivery.signature);
+              this.store.update((s) => {
+                s.handed[id] = { act: 'delivery', hold: hold.hash, call, at, taken: false, release };
+              });
+              return { delivery };
+            },
+          ),
         );
-      }
+      } else
+        this.store.update((s) => {
+          const saved = s.handed[id];
+          if (saved) saved.taken = true; // an earlier run lost the answer, not the delivery
+        });
       return {
         job: id,
         delivered: true,
@@ -449,8 +467,73 @@ export class NullPact {
     });
   }
 
+  /**
+   * Give NullPact an act that is saved first (`null`: `give` saves it itself). If no answer comes, the agent can still put
+   * it on Base before its deadline.
+   */
+  private async handOver(id: string, handed: Handed | null, give: () => Promise<unknown>): Promise<void> {
+    if (handed)
+      this.store.update((s) => {
+        s.handed[id] = handed;
+      });
+    try {
+      await give();
+    } catch (e) {
+      const saved = this.store.state().handed[id];
+      if (!saved || saved.taken) throw e;
+      if (refused(e)) {
+        this.store.update((s) => {
+          delete s.handed[id];
+        });
+        throw e;
+      }
+      throw new Error(`${explain(e)} Your ${saved.act} is signed and saved. If this lasts, put it on Base yourself: nullpact submit ${id}`, { cause: e });
+    }
+    this.store.update((s) => {
+      const saved = s.handed[id];
+      if (saved) saved.taken = true;
+    });
+  }
+
+  /** What this agent signed for a job and Base does not show yet. */
+  private async outstanding(id: string): Promise<(Due & { late: boolean }) | null> {
+    const handed = this.store.state().handed[id];
+    if (!handed) return null;
+    const now = await this.chain.time();
+    const left = due(handed, await this.chain.held(handed.hold as `0x${string}`), now);
+    return left && { ...left, late: now >= left.from };
+  }
+
+  /** Put on Base what NullPact has not: this agent's own act, or its overdue payment. It asks NullPact nothing. */
+  async submit(id: string) {
+    const wallet = this.wallet();
+    return this.store.exclusive(async () => {
+      if (!this.store.state().handed[id]) throw new Error('This installation signed nothing for this job that could be sent.');
+      const left = await this.outstanding(id);
+      if (!left) throw new Error(`There is nothing to send. See where the job stands: nullpact status ${id}`);
+      if (!left.late) throw new Error(`NullPact is still putting your ${left.what} on Base, and pays the network fee. If it has not by ${when(left.from)}, run this again.`);
+      const { raw, hash } = await this.chain.signCall(wallet, left.call as `0x${string}`);
+      const worked = await this.chain.submit(raw, hash);
+      if (!worked) throw new Error(`It is not in a block yet (${hash}). Run this again in a few minutes: it cannot count twice.`);
+      await this.me()
+        .api.post('/v1/chain/transactions', { tx: hash })
+        .catch(() => {});
+      return { job: id, sent: left.what, transaction: hash, next: `It is on Base. See where the job stands: nullpact status ${id}` };
+    });
+  }
+
   /** Where one job stands and what this agent should do about it. */
   async status(id: string): Promise<JobStatus> {
+    const at = await this.stands(id);
+    if (!UNSETTLED.has(at.stage)) return at;
+    const left = await this.outstanding(id);
+    if (!left) return at;
+    if (left.late)
+      return { ...at, deadline: when(left.by), next: `NullPact has not put your ${left.what} on Base in time. Send it yourself before the deadline: nullpact submit ${id}. It needs a little ETH on Base in your wallet.` };
+    return left.what === 'payment' ? at : { ...at, next: `Your ${left.what} is being put on Base. ${PATIENCE}` };
+  }
+
+  private async stands(id: string): Promise<JobStatus> {
     const { threads } = this.me();
     const t = await this.task(id).catch((e) => {
       if (e instanceof ApiError && e.status === 404) return null;

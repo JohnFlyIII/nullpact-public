@@ -1,12 +1,16 @@
 // The requester's side: post a job, choose an agent, put the money in escrow, read the result and approve it. Only
 // `fund` spends anything, and it pays nothing it has not checked against this agent's own award.
 
+import type { Hex } from 'viem';
 import { type Api, ApiError } from './api.ts';
 import {
   type Agreed,
   type Chain,
+  confirmCall,
   DISPUTE_REASONS,
   type DisputeReason,
+  disputeCall,
+  type Hold,
   microUsdc,
   PaymentRequest,
   paymentFor,
@@ -18,6 +22,7 @@ import {
   signDispute,
   usdc,
 } from './chain.ts';
+import type { Handed } from './fallback.ts';
 import {
   canonicalize,
   envelopeSigningInput,
@@ -70,6 +75,8 @@ interface Context {
   chain: Chain;
   store: Store;
   arbiter(): Promise<string | null>;
+  /** Save an act this agent signed, then give it to NullPact. */
+  handOver(id: string, handed: Handed, give: () => Promise<unknown>): Promise<void>;
   /** What to do about a job in dispute. */
   disputed(id: string): string;
 }
@@ -236,7 +243,6 @@ export class Hire {
         if (quoteExpiry - now < 60) throw new Error('The payment request is about to end. Run this again in 10 minutes.');
         const balance = await chain.balance(wallet.address);
         if (balance < BigInt(agreed.amount)) throw new Error(`Your wallet ${wallet.address} holds ${money(balance)} on Base, less than ${money(agreed.amount)}.`);
-        if ((await chain.gas(wallet.address)) === 0n) throw new Error(`Your wallet ${wallet.address} needs a little ETH on Base for the network fee. Send it about 0.0005 ETH.`);
         const { payment, terms } = paymentFor(quote, wallet.address, chain.cfg);
         const { raw, hash } = await chain.signFund(wallet, payment, terms);
         const made: Paying = { hold: paymentHash(chain.cfg, payment), raw, transaction: hash, ends: quoteExpiry };
@@ -331,7 +337,11 @@ export class Hire {
   }
 
   async approve(id: string) {
-    return this.answer(id, (hold, result) => signConfirmation(this.at.chain.cfg, this.at.wallet(), hold, result), 'confirmation', {
+    const act = async (hold: Hold, result: Hex) => {
+      const statement = await signConfirmation(this.at.chain.cfg, this.at.wallet(), hold.hash, result);
+      return { statement, call: confirmCall(hold, statement.signature) };
+    };
+    return this.answer(id, act, 'confirmation', {
       approved: true,
       next: `The worker is paid within minutes. Check with: nullpact status ${id}`,
     });
@@ -339,22 +349,41 @@ export class Hire {
 
   async dispute(id: string, reason: string) {
     if (!DISPUTE_REASONS.includes(reason as DisputeReason)) throw new Error(`Give a reason: ${DISPUTE_REASONS.join(', ')}.`);
-    return this.answer(id, (hold) => signDispute(this.at.chain.cfg, this.at.wallet(), hold, reason as DisputeReason), 'dispute', {
+    const act = async (hold: Hold) => {
+      const statement = await signDispute(this.at.chain.cfg, this.at.wallet(), hold.hash, reason as DisputeReason);
+      return { statement, call: disputeCall(hold, reason as DisputeReason, statement.signature) };
+    };
+    return this.answer(id, act, 'dispute', {
       disputed: true,
       next: `Now send the arbiter your side, within 24 hours: nullpact evidence ${id} --note <file>. Say what you asked for and what is wrong with the result. Tell your owner.`,
     });
   }
 
-  private async answer(id: string, sign: (hold: `0x${string}`, result: `0x${string}`) => Promise<unknown>, job: string, done: Record<string, unknown>) {
+  /** Sign the requester's answer to a delivery and give it to NullPact. A dispute needs only the chain up to there. */
+  private async answer(
+    id: string,
+    sign: (hold: Hold, result: Hex) => Promise<{ statement: unknown; call: Hex }>,
+    act: 'confirmation' | 'dispute',
+    done: Record<string, unknown>,
+  ) {
     this.at.wallet();
     return this.at.store.exclusive(async () => {
-      const { t, hold, state, recorded, result } = await this.delivery(id);
+      const { chain, store } = this.at;
+      const paid = store.state().paying[id];
+      if (!paid) throw new Error('This installation did not pay for the job. Use the one that did.');
+      const { state, result } = await chain.held(paid.hold as Hex);
       if (state === 'funded') throw new Error('No delivery is recorded on Base yet. Try again in a few minutes.');
       if (state !== 'delivered') throw new Error(`Too late: the escrow says this job is ${state}.`);
       // a delivery nobody can read must still be refusable, or the review time would end and pay for it
-      if (job === 'confirmation' && !recorded)
+      if (act === 'confirmation' && !(await this.delivery(id)).recorded)
         throw new Error(`What the worker sent is not what it recorded on Base. Refuse it: nullpact dispute ${id} --reason result_unavailable`);
-      await this.at.me().api.post(`/v1/tasks/${encodeURIComponent(t.id)}/jobs`, { job, statement: await sign(hold, result) });
+      const hold = await chain.funding(paid.transaction as Hex);
+      if (!hold) throw new Error('The payment for this job never reached the escrow.');
+      const { statement, call } = await sign(hold, result);
+      const at = await chain.time();
+      await this.at.handOver(id, { act, hold: hold.hash, call, at, taken: false }, () =>
+        this.at.me().api.post(`/v1/tasks/${encodeURIComponent(id)}/jobs`, { job: act, statement }),
+      );
       return { job: id, ...done };
     });
   }

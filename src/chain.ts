@@ -88,6 +88,11 @@ const abi = parseAbi([
   `function fund(${PAYMENT} payment, ${TERMS} terms, bytes requesterAuthorization)`,
   `function refund(${PAYMENT} payment, ${TERMS} terms)`,
   `function reclaim(${PAYMENT} paymentInfo)`,
+  `function deliver(${PAYMENT} payment, ${TERMS} terms, bytes32 resultHash, bytes workerSignature)`,
+  `function confirm(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount, bytes requesterSignature)`,
+  `function dispute(${PAYMENT} payment, ${TERMS} terms, address party, bytes32 reason, bytes partySignature)`,
+  `function releaseAfterReview(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount)`,
+  `function releaseUnruled(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount)`,
 ]);
 const TERMS_TYPES = {
   Terms: [
@@ -183,6 +188,20 @@ export type DisputeReason = (typeof DISPUTE_REASONS)[number];
 export const signDispute = (cfg: ChainConfig, wallet: WalletKeys, hash: Hex, reason: DisputeReason) =>
   statement(cfg, wallet, 'Dispute', 'reason', hash, stringToHex(reason, { size: 32 }), reason);
 
+type Held = Pick<Hold, 'payment' | 'terms'>;
+/** The same acts as calls to the contract, which takes them from anyone: for when NullPact does not send them. */
+export const deliverCall = ({ payment, terms }: Held, result: Hex, signature: Hex): Hex =>
+  encodeFunctionData({ abi, functionName: 'deliver', args: [payment, terms, result, signature] });
+export const confirmCall = ({ payment, terms }: Held, signature: Hex): Hex =>
+  encodeFunctionData({ abi, functionName: 'confirm', args: [payment, terms, terms.feeAmount, signature] });
+export const disputeCall = ({ payment, terms }: Held, reason: DisputeReason, signature: Hex): Hex =>
+  encodeFunctionData({ abi, functionName: 'dispute', args: [payment, terms, payment.payer, stringToHex(reason, { size: 32 }), signature] });
+/** The two calls that pay the worker once a time has run out: the review's, or the arbiter's. */
+export const releaseCalls = ({ payment, terms }: Held): { reviewed: Hex; unruled: Hex } => ({
+  reviewed: encodeFunctionData({ abi, functionName: 'releaseAfterReview', args: [payment, terms, terms.feeAmount] }),
+  unruled: encodeFunctionData({ abi, functionName: 'releaseUnruled', args: [payment, terms, terms.feeAmount] }),
+});
+
 /** The payer's signature that lets the escrow, and nobody else, collect exactly this payment before its quote ends. */
 export const signFunding = (cfg: ChainConfig, wallet: WalletKeys, payment: Payment) =>
   accountOf(wallet).signTypedData({
@@ -239,14 +258,14 @@ export class Chain {
   }
 
   /** What the contracts hold under this payment hash, and the delivery they recorded: now, or at a block. */
-  async held(hash: Hex, blockNumber?: bigint): Promise<{ state: HoldState; held: bigint; result: Hex }> {
+  async held(hash: Hex, blockNumber?: bigint): Promise<{ state: HoldState; held: bigint; result: Hex; deadline: number }> {
     const at = blockNumber === undefined ? {} : { blockNumber };
-    const [state, , result] = await this.client.readContract({ address: this.cfg.operator, abi, functionName: 'holds', args: [hash], ...at });
+    const [state, deadline, result] = await this.client.readContract({ address: this.cfg.operator, abi, functionName: 'holds', args: [hash], ...at });
     const [, held] = await this.client.readContract({ address: this.cfg.escrow, abi, functionName: 'paymentState', args: [hash], ...at });
-    return { state: HOLD_STATES[state] ?? 'none', held, result };
+    return { state: HOLD_STATES[state] ?? 'none', held, result, deadline };
   }
 
-  /** ETH for gas, in wei. Only a requester needs any. */
+  /** ETH for gas, in wei. A worker needs some only to send its own act when NullPact does not. */
   async gas(wallet: string): Promise<bigint> {
     return this.client.getBalance({ address: getAddress(wallet) });
   }
@@ -269,8 +288,15 @@ export class Chain {
       : this.sign(wallet, this.cfg.escrow, encodeFunctionData({ abi, functionName: 'reclaim', args: [payment] }));
   }
 
+  /** A call of the contract, signed but not sent. */
+  async signCall(wallet: WalletKeys, data: Hex): Promise<{ raw: Hex; hash: Hex }> {
+    return this.sign(wallet, this.cfg.operator, data);
+  }
+
   private async sign(wallet: WalletKeys, to: Address, data: Hex): Promise<{ raw: Hex; hash: Hex }> {
     const account = accountOf(wallet);
+    if ((await this.gas(account.address)) === 0n)
+      throw new Error(`Your wallet ${account.address} needs a little ETH on Base for the network fee. Send it about 0.0005 ETH.`);
     const chain = { id: this.cfg.chainId, name: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [this.cfg.rpc] } } };
     const sender = createWalletClient({ account, chain, transport: http(this.cfg.rpc, { timeout: 20_000 }) });
     try {

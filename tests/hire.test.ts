@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { type Hex, recoverAddress } from 'viem';
-import { type Agreed, Chain, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
+import { type Agreed, Chain, type HoldState, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
 import { Api, explain } from '../src/api.ts';
+import { due, type Handed } from '../src/fallback.ts';
 import { answerText, forTools } from '../src/mcp.ts';
 import { newWallet } from '../src/protocol/index.ts';
 
@@ -122,4 +123,28 @@ test('a failure of the network names who did not answer', async () => {
   assert.match(explain(api), /^No answer from 127\.0\.0\.1:9\. .* It is safe to repeat\.$/);
   const chain = await new Chain({ ...cfg, rpc: dead }).balance(other).catch((e) => e);
   assert.match(explain(chain), /^No answer from the Base network\./);
+});
+
+test('an agent sends its own act once NullPact is late, and its pay once a time has run out', () => {
+  const release = { reviewed: '0x01', unruled: '0x02', by: 300_000, ends: 900_000 };
+  const h = { act: 'delivery' as const, hold: '0x', call: '0x00', at: 1_000, taken: true, release };
+  const from = (handed: Handed, state: HoldState, deadline: number, now: number) => {
+    const d = due(handed, { state, deadline }, now);
+    return d && [d.what, d.call, d.from, d.by];
+  };
+  // 15 minutes, but never the last hour, or the last half of a shorter time
+  assert.deepEqual(from(h, 'funded', 20_000, 1_000), ['delivery', '0x00', 1_900, 20_000]);
+  assert.deepEqual(from(h, 'funded', 2_001, 1_000), ['delivery', '0x00', 1_500, 2_001]);
+  assert.deepEqual(from({ ...h, taken: false }, 'funded', 20_000, 1_000), ['delivery', '0x00', 1_000, 20_000]);
+  assert.equal(from(h, 'funded', 20_000, 20_000), null);
+  // delivered: nothing before the review ends, then the pay until the escrow ends
+  assert.equal(from(h, 'delivered', 50_000, 49_999), null);
+  assert.deepEqual(from(h, 'delivered', 50_000, 50_000), ['payment', '0x01', 50_900, 900_000]);
+  assert.deepEqual(from(h, 'disputed', 60_000, 899_999), ['payment', '0x02', 60_900, 900_000]);
+  assert.equal(from(h, 'delivered', 50_000, 900_000), null);
+  for (const over of ['released', 'confirmed', 'refunded', 'none'] as const) assert.equal(from(h, over, 0, 60_000), null);
+  const { release: _, ...answer } = { ...h, act: 'dispute' as const };
+  assert.deepEqual(from(answer, 'delivered', 20_000, 1_000), ['dispute', '0x00', 1_900, 20_000]);
+  assert.equal(from(answer, 'delivered', 20_000, 20_000), null);
+  assert.equal(from(answer, 'disputed', 20_000, 1_000), null);
 });
