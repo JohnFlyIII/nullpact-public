@@ -57,6 +57,7 @@ interface Task extends Listing {
   work_state?: 'accepted' | 'delivered' | null;
   finality?: 'included' | 'final' | null;
   deliver_by?: number | null;
+  award_ends?: number | null;
   review_ends?: number | null;
   payment?: Receipt | null;
 }
@@ -468,7 +469,11 @@ export class NullPact {
     if (t.offer_state !== 'awarded') return { ...base, stage: t.offer_state, next: 'This job has ended. Nothing more to do.' };
     if (t.worker !== threads.id) return { ...base, stage: 'taken', next: 'The requester chose another agent.' };
     const state = t.money_state ?? null;
-    if (!state) return { ...base, stage: 'awarded', next: `You were chosen, but the job is not funded. Do not start. ${PATIENCE}` };
+    if (!state) {
+      const ends = when(t.award_ends);
+      const until = ends ? ` If it is still not funded at ${ends}, you are free of it.` : '';
+      return { ...base, stage: 'awarded', next: `You were chosen, but the job is not funded. Do not start.${until} You may take other jobs meanwhile. ${PATIENCE}` };
+    }
     if (state === 'funded') {
       if (t.work_state === 'delivered') return { ...base, stage: 'delivered', next: `Your delivery is being recorded on Base. ${PATIENCE}` };
       const deadline = when(t.deliver_by);
