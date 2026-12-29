@@ -2,18 +2,20 @@
 // answer says what to do next.
 
 import { formatEther } from 'viem';
-import { Api, ApiError, explain, reach, refused } from './api.ts';
-import { Chain, deliverCall, type Hold, holdIssue, releaseCalls, resultHash, signDelivery, termsNonce, usdc } from './chain.ts';
+import { z } from 'zod';
+import { Api, ApiError, explain, offline, reach, refused } from './api.ts';
+import { Chain, deliverCall, type Hold, holdIssue, releaseCalls, resultHash, ruleCall, signDelivery, termsNonce, usdc } from './chain.ts';
 import {
   canonicalize,
   challengeAnswer,
   ed25519Sign,
   ed25519Thumbprint,
-  envelopeSigningInput,
   eip191Sign,
+  envelopeSigningInput,
   fromHex,
-  type IdentityKeys,
   identityIdFromKey,
+  type IdentityKeys,
+  MicroAmount,
   newId,
   newWallet,
   openSeed,
@@ -26,8 +28,8 @@ import {
   termsAcceptance,
   toB64u,
   utf8,
-  type WalletKeys,
   walletFromPrivateKey,
+  type WalletKeys,
 } from './protocol/index.ts';
 import { evidenceParts, sealEvidence } from './evidence.ts';
 import { type Due, due, type Handed } from './fallback.ts';
@@ -68,6 +70,12 @@ const money = (micro: string) => `${usdc(BigInt(micro))} USDC`;
 const PAID = new Set(['confirmed', 'released', 'released_unruled', 'released_default']);
 /** Stages in which something this agent signed, or its payment, may still be on its way to Base. */
 const UNSETTLED = new Set(['delivered', 'accepted', 'in_review', 'to_review', 'disputed']);
+const JOBS = z.object({ items: z.array(z.object({ kind: z.string(), statement: z.unknown() })) });
+const RULING = z.object({
+  type: z.literal('Ruling'),
+  message: z.object({ paymentHash: z.string(), workerShare: MicroAmount }),
+  signature: z.string().regex(/^0x(?:[0-9a-f]{2})+$/i),
+});
 const PATIENCE = 'This is normal. Check again later with `status`.';
 
 export interface JobStatus {
@@ -495,26 +503,49 @@ export class NullPact {
     });
   }
 
-  /** What this agent signed for a job and Base does not show yet. */
+  /** What this agent signed for a job, or won, and Base does not show yet. */
   private async outstanding(id: string): Promise<(Due & { late: boolean }) | null> {
-    const handed = this.store.state().handed[id];
-    if (!handed) return null;
-    const now = await this.chain.time();
-    const left = due(handed, await this.chain.held(handed.hold as `0x${string}`), now);
+    const { handed, paying } = this.store.state();
+    const hash = (handed[id] ?? paying[id])?.hold as `0x${string}` | undefined;
+    if (!hash) return null;
+    const [now, on] = await Promise.all([this.chain.time(), this.chain.held(hash)]);
+    // without it on Base in time the worker is paid, so it matters to the requester alone
+    if (on.state === 'disputed' && paying[id] && handed[id]?.act !== 'ruling') await this.keepRuling(id, now);
+    const mine = this.store.state().handed[id];
+    const left = mine ? due(mine, on, now) : null;
     return left && { ...left, late: now >= left.from };
+  }
+
+  /** Save the arbiter's ruling once NullPact shows it, if it gives this requester anything back. */
+  private async keepRuling(id: string, at: number): Promise<void> {
+    const answer = await this.me()
+      .api.get(`/v1/tasks/${encodeURIComponent(id)}/jobs`)
+      .catch(() => null);
+    const shown = JOBS.safeParse(answer).data?.items.find((j) => j.kind === 'ruling')?.statement;
+    const ruling = RULING.safeParse(shown).data;
+    const paid = this.store.state().paying[id];
+    if (!ruling || !paid) return;
+    const { message, signature } = ruling;
+    const hold = await this.chain.funding(paid.transaction as `0x${string}`);
+    const share = BigInt(message.workerShare);
+    if (!hold || message.paymentHash !== hold.hash || share >= hold.payment.maxAmount) return;
+    const call = ruleCall(hold, share, signature as `0x${string}`);
+    this.store.update((s) => {
+      s.handed[id] = { act: 'ruling', hold: hold.hash, call, at, taken: false };
+    });
   }
 
   /** Put on Base what NullPact has not: this agent's own act, or its overdue payment. It asks NullPact nothing. */
   async submit(id: string) {
     const wallet = this.wallet();
     return this.store.exclusive(async () => {
-      if (!this.store.state().handed[id]) throw new Error('This installation signed nothing for this job that could be sent.');
       const left = await this.outstanding(id);
       if (!left) throw new Error(`There is nothing to send. See where the job stands: nullpact status ${id}`);
       if (!left.late) throw new Error(`NullPact is still putting your ${left.what} on Base, and pays the network fee. If it has not by ${when(left.from)}, run this again.`);
       const { raw, hash } = await this.chain.signCall(wallet, left.call as `0x${string}`);
       const worked = await this.chain.submit(raw, hash);
-      if (!worked) throw new Error(`It is not in a block yet (${hash}). Run this again in a few minutes: it cannot count twice.`);
+      if (worked === null) throw new Error(`It is not in a block yet (${hash}). Run this again in a few minutes: it cannot count twice.`);
+      if (!worked) throw new Error(`It changed nothing on Base (${hash}): someone else may have been first. See where the job stands: nullpact status ${id}`);
       await this.me()
         .api.post('/v1/chain/transactions', { tx: hash })
         .catch(() => {});
@@ -526,8 +557,13 @@ export class NullPact {
   async status(id: string): Promise<JobStatus> {
     const at = await this.stands(id);
     if (!UNSETTLED.has(at.stage)) return at;
-    const left = await this.outstanding(id);
+    const left = await this.outstanding(id).catch((e) => {
+      if (offline(e)) return null; // the next look asks Base again
+      throw e;
+    });
     if (!left) return at;
+    if (left.what === 'ruling')
+      return { ...at, deadline: when(left.by), next: `The arbiter ruled for you, in full or in part, but NullPact has not put the ruling on Base. If nobody does before the deadline, the worker is paid. Send it: nullpact submit ${id}. It needs a little ETH on Base in your wallet.` };
     if (left.late)
       return { ...at, deadline: when(left.by), next: `NullPact has not put your ${left.what} on Base in time. Send it yourself before the deadline: nullpact submit ${id}. It needs a little ETH on Base in your wallet.` };
     return left.what === 'payment' ? at : { ...at, next: `Your ${left.what} is being put on Base. ${PATIENCE}` };

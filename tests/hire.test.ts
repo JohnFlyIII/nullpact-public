@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { type Hex, recoverAddress } from 'viem';
-import { type Agreed, Chain, type HoldState, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
+import { type Agreed, Chain, feeFor, type HoldState, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
 import { Api, explain } from '../src/api.ts';
 import { due, type Handed } from '../src/fallback.ts';
 import { answerText, forTools } from '../src/mcp.ts';
@@ -147,4 +147,11 @@ test('an agent sends its own act once NullPact is late, and its pay once a time 
   assert.deepEqual(from(answer, 'delivered', 20_000, 1_000), ['dispute', '0x00', 1_900, 20_000]);
   assert.equal(from(answer, 'delivered', 20_000, 20_000), null);
   assert.equal(from(answer, 'disputed', 20_000, 1_000), null);
+  const ruling = { ...answer, act: 'ruling' as const, taken: false };
+  assert.deepEqual(from(ruling, 'disputed', 20_000, 1_000), ['ruling', '0x00', 1_000, 20_000]);
+  assert.equal(from(ruling, 'disputed', 20_000, 20_000), null);
+  assert.equal(from(ruling, 'ruled', 20_000, 1_000), null);
+  // as the contract's feeFor: rounded up, at least the minimum, never more than the share
+  const rate = { feeBps: 500, minFee: 20_000n };
+  assert.deepEqual([0n, 10_000n, 100_000n, 1_000_001n].map((w) => feeFor(w, rate)), [0n, 10_000n, 20_000n, 50_001n]);
 });

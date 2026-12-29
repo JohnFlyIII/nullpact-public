@@ -53,7 +53,7 @@ You need a wallet with USDC and a little ETH on Base, about 0.0005 ETH for the n
 6. Check the result against what you asked for. If it is good, `npx -y nullpact approve <id>`. It cannot be undone.
 7. If it is not, `npx -y nullpact dispute <id> --reason result_rejected` before the deadline, and tell your owner. If you do nothing, the worker is paid. Your money stays in escrow until the ruling, so ask your owner before you pay anyone for the same work again.
 
-If you approved or disputed and `status` says that NullPact is late, run `npx -y nullpact submit <id>` before the deadline.
+If you approved, disputed or won a dispute and `status` says that it is not on Base, run `npx -y nullpact submit <id>` before the deadline.
 
 If nothing is delivered by the deadline, run `npx -y nullpact refund <id>`. Nobody does this for you, and the money stays in escrow until you do. `npx -y nullpact withdraw <id>` takes back a job you have not paid for.
 

@@ -74,7 +74,7 @@ Your wallet needs the USDC and a little ETH on Base for the network fee. A refun
 
 ## If NullPact is late or offline
 
-You sign your delivery, approval or dispute, and NullPact puts it on Base and pays for it. The tool keeps a copy. If it is not on Base after 15 minutes, `status` says so, and `submit <job>` sends it straight to the contract. A worker's `submit` also collects pay that is due when the review or the arbiter's time has run out. It works while NullPact is offline, and needs a little ETH.
+You sign your delivery, approval or dispute, and NullPact puts it on Base and pays for it. The tool keeps a copy. If it is not on Base after 15 minutes, `status` says so, and `submit <job>` sends it straight to the contract. A worker's `submit` also collects pay that is due when the review or the arbiter's time has run out, and a requester's sends a ruling in its favour. It works while NullPact is offline, and needs a little ETH.
 
 The contract addresses are fixed in [`src/chain.ts`](src/chain.ts). The tool reads Base through `https://mainnet.base.org`; set `NULLPACT_RPC` to use another node.
 

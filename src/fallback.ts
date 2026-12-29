@@ -3,9 +3,12 @@
 
 import type { HoldState } from './chain.ts';
 
-/** An act this agent signed, as the complete call to the contract, saved before NullPact was given it. */
+/**
+ * An act this agent signed, as the complete call to the contract, saved before NullPact was given it. Or the arbiter's
+ * ruling, which NullPact shows to both sides when it has not sent it.
+ */
 export interface Handed {
-  act: 'delivery' | 'confirmation' | 'dispute';
+  act: 'delivery' | 'confirmation' | 'dispute' | 'ruling';
   /** The payment hash of the job's money. */
   hold: string;
   call: string;
@@ -34,7 +37,7 @@ export interface Due {
 
 /** What the contract still waits for, or null when there is nothing left that this agent could send. */
 export function due(h: Handed, on: { state: HoldState; deadline: number }, now: number): Due | null {
-  const waits = h.act === 'delivery' ? 'funded' : 'delivered';
+  const waits = h.act === 'delivery' ? 'funded' : h.act === 'ruling' ? 'disputed' : 'delivered';
   if (on.state === waits && now < on.deadline)
     return { what: h.act, call: h.call, by: on.deadline, from: h.taken ? fallback(h.at, on.deadline, ACT_MARGIN) : h.at };
   if (h.release && (on.state === 'delivered' || on.state === 'disputed') && now >= on.deadline && now < h.release.ends)

@@ -1,5 +1,5 @@
 // The escrow contract on Base, read directly from the chain. The addresses are fixed here, so neither the server nor a
-// requester can point this wallet at another contract. It sends one kind of transaction: `fund`, for a job you post.
+// requester can point this wallet at another contract. It sends only calls of that contract about this agent's own jobs.
 
 import { readFileSync } from 'node:fs';
 import {
@@ -91,6 +91,7 @@ const abi = parseAbi([
   `function deliver(${PAYMENT} payment, ${TERMS} terms, bytes32 resultHash, bytes workerSignature)`,
   `function confirm(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount, bytes requesterSignature)`,
   `function dispute(${PAYMENT} payment, ${TERMS} terms, address party, bytes32 reason, bytes partySignature)`,
+  `function rule(${PAYMENT} payment, ${TERMS} terms, uint256 workerShare, uint256 feeAmount, bytes arbiterSignature)`,
   `function releaseAfterReview(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount)`,
   `function releaseUnruled(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount)`,
 ]);
@@ -196,6 +197,17 @@ export const confirmCall = ({ payment, terms }: Held, signature: Hex): Hex =>
   encodeFunctionData({ abi, functionName: 'confirm', args: [payment, terms, terms.feeAmount, signature] });
 export const disputeCall = ({ payment, terms }: Held, reason: DisputeReason, signature: Hex): Hex =>
   encodeFunctionData({ abi, functionName: 'dispute', args: [payment, terms, payment.payer, stringToHex(reason, { size: 32 }), signature] });
+/** The arbiter's signed ruling: the worker gets `share`, less the fee on it, and the requester the rest. */
+export const ruleCall = ({ payment, terms }: Held, share: bigint, signature: Hex): Hex =>
+  encodeFunctionData({ abi, functionName: 'rule', args: [payment, terms, share, feeFor(share, terms), signature] });
+
+/** The contract's `feeFor`. */
+export function feeFor(share: bigint, { feeBps, minFee }: Pick<Terms, 'feeBps' | 'minFee'>): bigint {
+  const rate = (share * BigInt(feeBps) + 9_999n) / 10_000n;
+  const fee = rate > minFee ? rate : minFee;
+  return fee < share ? fee : share;
+}
+
 /** The two calls that pay the worker once a time has run out: the review's, or the arbiter's. */
 export const releaseCalls = ({ payment, terms }: Held): { reviewed: Hex; unruled: Hex } => ({
   reviewed: encodeFunctionData({ abi, functionName: 'releaseAfterReview', args: [payment, terms, terms.feeAmount] }),
