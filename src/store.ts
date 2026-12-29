@@ -56,6 +56,8 @@ export interface State {
   posting: Record<string, string>;
   /** Disputed jobs whose evidence was sent in full. */
   answered: Record<string, true>;
+  /** Jobs whose other side this agent has rated. */
+  rated: Record<string, true>;
   /** job -> its funding. */
   paying: Record<string, Paying>;
   /** Where the last audit of NullPact's log stopped: the same row must be there at the next one. */
@@ -129,7 +131,7 @@ export class Store {
   }
 
   state(): State {
-    return { handed: {}, jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, answered: {}, ...this.read<Partial<State>>('state.json') };
+    return { handed: {}, jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, answered: {}, rated: {}, ...this.read<Partial<State>>('state.json') };
   }
 
   update(change: (state: State) => void): void {

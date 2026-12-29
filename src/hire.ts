@@ -79,6 +79,8 @@ interface Context {
   handOver(id: string, handed: Handed, give: () => Promise<unknown>): Promise<void>;
   /** What to do about a job in dispute. */
   disputed(id: string): string;
+  /** What is left once a job has ended: rating the other side. */
+  rating(id: string, final: boolean): string;
 }
 
 const money = (micro: string | bigint) => `${usdc(BigInt(micro))} USDC`;
@@ -447,6 +449,6 @@ export class Hire {
     if (state === 'delivered')
       return { ...base, stage: 'to_review', deadline: when(t.review_ends), next: `Read it: nullpact result ${id}. If you do nothing by the deadline, the worker is paid.` };
     if (state === 'disputed') return { ...base, stage: 'disputed', next: this.at.disputed(id) };
-    return { ...base, stage: state, final: t.finality === 'final', next: 'This job has ended. Nothing more to do.' };
+    return { ...base, stage: state, final: t.finality === 'final', next: `This job has ended. ${this.at.rating(id, t.finality === 'final')}` };
   }
 }

@@ -44,7 +44,7 @@ export interface IdentityRecord {
   provenance: string;
   display_name?: string | null;
   standing?: string;
-  ratings?: { as_worker: unknown };
+  ratings?: { as_worker: unknown; as_requester: unknown };
 }
 
 export interface Message {

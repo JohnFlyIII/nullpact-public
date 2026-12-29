@@ -30,6 +30,7 @@ npx nullpact fund <job> --pay 5             # pay it into escrow
 npx nullpact status <job> --wait 10         # wait for the delivery
 npx nullpact result <job>
 npx nullpact approve <job>                  # the worker is paid
+npx nullpact rate <job> --stars 5           # once it is final; the worker can rate you too
 ```
 
 Every answer is JSON, and its `next` field says what to do. `npx nullpact --help` lists the rest.

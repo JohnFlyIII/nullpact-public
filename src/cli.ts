@@ -40,6 +40,8 @@ For either side
                                         (status says when; needs a little ETH on Base)
   nullpact evidence <job> [--note <file>]   send the arbiter your note and the messages of this job
        [--note-only]                        send the note alone
+  nullpact rate <job> --stars <1-5>     rate the other side once the job has ended, once and for good
+       [--comment <text>]               a line about it that every member can read
 
 Talk
   nullpact messages [thread or job]     read your conversations
@@ -62,6 +64,8 @@ const { values, positionals } = parseArgs({
     title: { type: 'string' },
     pay: { type: 'string' },
     reason: { type: 'string' },
+    stars: { type: 'string' },
+    comment: { type: 'string' },
     'note-only': { type: 'boolean' },
     'deliver-hours': { type: 'string' },
     'review-hours': { type: 'string' },
@@ -134,6 +138,8 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       return agent.hire.dispute(need(first, 'a job ID'), need(values.reason, 'why: --reason <reason>'));
     case 'evidence':
       return agent.evidence(need(first, 'a job ID'), values.note === undefined ? undefined : text(values.note), !values['note-only']);
+    case 'rate':
+      return agent.rate(need(first, 'a job ID'), Number(need(values.stars, 'the stars: --stars <1-5>')), values.comment);
     case 'submit':
       return agent.submit(need(first, 'a job ID'));
     case 'refund':

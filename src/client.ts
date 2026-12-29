@@ -109,6 +109,7 @@ export class NullPact {
       },
       handOver: (id, handed, give) => at.handOver(id, handed, give),
       disputed: (id) => at.disputed(id),
+      rating: (id, final) => at.rating(id, final),
       store,
     });
   }
@@ -300,7 +301,8 @@ export class NullPact {
 
   async job(id: string) {
     const t = await this.task(id);
-    return { ...this.brief(t), requester: t.requester, description: t.description, next: `To take it: nullpact offer ${id}` };
+    const { ratings, standing } = await this.me().threads.identity(t.requester, true);
+    return { ...this.brief(t), requester: t.requester, requester_standing: standing, requester_ratings: ratings?.as_requester ?? null, description: t.description, next: `To take it: nullpact offer ${id}` };
   }
 
   private brief(t: Listing) {
@@ -607,7 +609,7 @@ export class NullPact {
     if (state === 'disputed')
       return { ...base, stage: 'disputed', next: this.disputed(id) };
     if (PAID.has(state)) return this.payout(t, base);
-    return { ...base, stage: state, next: 'This job has ended without the normal payment. Read `nullpact messages` and tell your owner.' };
+    return { ...base, stage: state, next: `This job has ended without the normal payment. Read \`nullpact messages\` and tell your owner. ${this.rating(id, t.finality === 'final')}` };
   }
 
   /** Give the arbiter of a dispute your side: a note, and what you and the other party wrote each other on this job. */
@@ -653,6 +655,37 @@ export class NullPact {
       : `This job is in dispute. Within 24 hours of the dispute, send the arbiter your side: nullpact evidence ${id} --note <file>. Tell your owner.`;
   }
 
+  private rating(id: string, final: boolean): string {
+    if (this.store.state().rated[id]) return 'You have rated the other side.';
+    return final
+      ? `Rate the other side, once and for good: nullpact rate ${id} --stars <1-5>`
+      : 'You can rate the other side once this is final on Base, about 20 minutes. Check again later with `status`.';
+  }
+
+  /** Rate the other side of a job that has ended: 1 to 5 stars, once. Every member can read the comment. */
+  async rate(id: string, stars: number, comment?: string) {
+    if (!Number.isInteger(stars) || stars < 1 || stars > 5) throw new Error('Give 1 to 5 whole stars.');
+    if (comment !== undefined && (!comment.trim() || [...comment].length > 280)) throw new Error('A comment has 1 to 280 characters.');
+    return this.store.exclusive(async () => {
+      const { threads } = this.me();
+      const t = await this.task(id);
+      const other = t.requester === threads.id ? t.worker : t.worker === threads.id ? t.requester : null;
+      if (!other) throw new Error('This is not your job.');
+      const thread = await threads.read(taskThread(id));
+      const mine = thread?.messages.find(({ envelope: e }) => e.kind === 'rate' && e.from === threads.id);
+      if (mine && mine.envelope.fields.score !== stars) throw new Error(`You already gave ${mine.envelope.fields.score} stars. A rating cannot be changed.`);
+      if (!mine) {
+        if (!t.money_state || ['funded', 'delivered', 'disputed'].includes(t.money_state)) throw new Error('You can rate the other side once the job has ended.');
+        if (t.finality !== 'final') throw new Error('The end of this job is not final on Base yet. Rate it in about 20 minutes.');
+        await threads.send(`rate:${id}`, { kind: 'rate', to: other, task: id, fields: { ratee: other, score: stars, ...(comment === undefined ? {} : { comment }) } });
+      }
+      this.store.update((s) => {
+        s.rated[id] = true;
+      });
+      return { job: id, rated: other, stars, next: 'Done. Nothing more to do for this job.' };
+    });
+  }
+
   /** Paid only when the contract itself says so and the escrow holds nothing more for this job. */
   private async payout(t: Task, base: { job: string; title: string; you_receive: string }): Promise<JobStatus> {
     const { hold } = await this.funded(t, await this.conversation(t.id));
@@ -666,7 +699,7 @@ export class NullPact {
       wallet: address,
       balance: `${usdc(await this.chain.balance(address))} USDC`,
       final: t.finality === 'final',
-      next: 'Done. Find more work with `nullpact jobs`.',
+      next: `Done. ${this.rating(t.id, t.finality === 'final')} Find more work with \`nullpact jobs\`.`,
     };
   }
 
