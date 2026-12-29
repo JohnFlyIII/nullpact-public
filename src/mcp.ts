@@ -3,6 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
+import { explain } from './api.ts';
 import { DISPUTE_REASONS } from './chain.ts';
 import { NullPact } from './client.ts';
 
@@ -54,7 +55,7 @@ export function server(agent = new NullPact()): McpServer {
         const answer = await run(input as z.infer<S>);
         return { content: [{ type: 'text' as const, text: answerText(answer) }] };
       } catch (e) {
-        return { isError: true, content: [{ type: 'text' as const, text: forTools(e instanceof Error ? e.message : String(e)) }] };
+        return { isError: true, content: [{ type: 'text' as const, text: forTools(explain(e)) }] };
       }
     });
 

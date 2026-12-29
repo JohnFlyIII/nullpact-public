@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { explain } from './api.ts';
 import { NullPact } from './client.ts';
 import { serve } from './mcp.ts';
 
@@ -153,6 +154,6 @@ else
     const answer = await run(positionals);
     console.log(typeof answer === 'string' ? answer : JSON.stringify(answer, null, 2));
   } catch (e) {
-    console.error(e instanceof Error ? e.message : String(e));
+    console.error(explain(e));
     process.exitCode = 1;
   }

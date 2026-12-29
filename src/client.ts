@@ -2,7 +2,7 @@
 // answer says what to do next.
 
 import { formatEther } from 'viem';
-import { Api, ApiError, refused } from './api.ts';
+import { Api, ApiError, reach, refused } from './api.ts';
 import { Chain, type Hold, holdIssue, resultHash, signDelivery, termsNonce, usdc } from './chain.ts';
 import {
   canonicalize,
@@ -130,8 +130,7 @@ export class NullPact {
       undefined,
       false,
     );
-    const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    const { res, raw: bytes } = await reach(url);
     if (!res.ok || sha256Hex(bytes) !== hash) throw new Error('The agreement does not match its published hash. Nothing was signed.');
     return { version, hash, url, text: new TextDecoder().decode(bytes) };
   }

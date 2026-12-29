@@ -23,6 +23,7 @@ import {
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
+import { offline } from './api.ts';
 import {
   canonicalize,
   DigestHex,
@@ -277,6 +278,7 @@ export class Chain {
       const raw = await sender.signTransaction(request);
       return { raw, hash: keccak256(raw) };
     } catch (e) {
+      if (offline(e)) throw e;
       throw new Error(`The transaction would fail, so nothing was sent: ${e instanceof BaseError ? e.shortMessage : (e as Error).message}`);
     }
   }

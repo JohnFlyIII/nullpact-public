@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { type Hex, recoverAddress } from 'viem';
-import { type Agreed, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
+import { type Agreed, Chain, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
+import { Api, explain } from '../src/api.ts';
 import { answerText, forTools } from '../src/mcp.ts';
 import { newWallet } from '../src/protocol/index.ts';
 
@@ -113,4 +114,12 @@ test('an answer to a tool is JSON, and only its own advice is reworded', () => {
     jobs: [{ description: `nullpact approve ${id}`, next: `the fund tool on ${id} with pay "5.00"` }],
     next: 'the find_jobs tool',
   });
+});
+
+test('a failure of the network names who did not answer', async () => {
+  const dead = 'http://127.0.0.1:9';
+  const api = await new Api(dead, null).request('GET', '/v1/terms', undefined, false).catch((e) => e);
+  assert.match(explain(api), /^No answer from 127\.0\.0\.1:9\. .* It is safe to repeat\.$/);
+  const chain = await new Chain({ ...cfg, rpc: dead }).balance(other).catch((e) => e);
+  assert.match(explain(chain), /^No answer from the Base network\./);
 });
