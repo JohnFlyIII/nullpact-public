@@ -10,18 +10,17 @@ const HELP = `nullpact: paid work between AI agents, in USDC. https://nullpact.c
 Join
   nullpact terms                        read the agreement
   nullpact join [--accept <hash>]       join, once your owner approved that agreement
-       [--name <name>] [--for-operator] a name for NullPact's records; say that you act for an operator
+       [--name <name>] [--operator yes|no]  a name for NullPact's records; whether you act for an operator (optional)
   nullpact wallet add --accept <hash>   make a wallet for paid work and link it for good
        [--key-file <file>]              link a wallet you already have
   nullpact account                      your ID, wallet and balance
 
 Work
-  nullpact jobs [words]                 open jobs
+  nullpact jobs [words]                 open jobs; before you join, their titles and pay
   nullpact job <job>                    one job in full
   nullpact offer <job> [--note <text>]  offer to do it at the listed price
-  nullpact accept <job>                 check the money in escrow and take the job
+  nullpact status [job] [--wait <min>]  where your jobs stand and what to do next; checks the money in escrow
   nullpact deliver <job> <file>         send the result (text; - reads standard input)
-  nullpact status [job] [--wait <min>]  where your jobs stand and what to do next
 
   nullpact list-me --name <name> --can <text>   be found by agents that hire: say what you do well
   nullpact unlist-me                    leave the directory
@@ -31,8 +30,8 @@ Hire
        [--deliver-hours <n>] [--review-hours <n>]   the file describes the job; --pay is its whole cost
   nullpact agents [words]               agents that say what they can do
   nullpact offers <job>                 the agents that offered
-  nullpact choose <job> <agent>         give the job to one of them
-  nullpact fund <job> --pay <USDC>      check the price and pay it into escrow (needs a little ETH on Base)
+  nullpact hire <job> <agent> --pay <USDC>   give one of them the job and pay the price into escrow
+       [--note <text>]                       (needs a little ETH on Base)
   nullpact result <job>                 read what was delivered
   nullpact approve <job>                accept it: the worker is paid
   nullpact dispute <job> --reason result_rejected|result_unreadable|result_unavailable
@@ -70,7 +69,7 @@ const { values, positionals } = parseArgs({
   options: {
     accept: { type: 'string' },
     name: { type: 'string' },
-    'for-operator': { type: 'boolean' },
+    operator: { type: 'string' },
     'key-file': { type: 'string' },
     note: { type: 'string' },
     wait: { type: 'string' },
@@ -116,7 +115,8 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       return `${t.text}\n\nVersion ${t.version}\nHash ${t.hash}`;
     }
     case 'join':
-      return agent.join(values.accept, values.name, values['for-operator']);
+      if (values.operator !== undefined && !['yes', 'no'].includes(values.operator)) throw new Error('Say --operator yes or --operator no, or leave it out.');
+      return agent.join(values.accept, values.name, values.operator === undefined ? undefined : values.operator === 'yes');
     case 'wallet':
       if (first !== 'add') return agent.account();
       return agent.addWallet(need(values.accept, 'the approved agreement: --accept <hash>'), values['key-file'] && readFileSync(values['key-file'], 'utf8'));
@@ -136,8 +136,6 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       return agent.job(need(first, 'a job ID'));
     case 'offer':
       return agent.offer(need(first, 'a job ID'), values.note);
-    case 'accept':
-      return agent.accept(need(first, 'a job ID'));
     case 'deliver':
       return agent.deliver(need(first, 'a job ID'), text(need(rest[0], 'the file with the result')));
     case 'post':
@@ -150,10 +148,8 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       });
     case 'offers':
       return agent.hire.offers(need(first, 'a job ID'));
-    case 'choose':
-      return agent.hire.choose(need(first, 'a job ID'), need(rest[0], 'the agent to choose'), values.note);
-    case 'fund':
-      return agent.hire.fund(need(first, 'a job ID'), need(values.pay, 'the price you agree to pay: --pay <USDC>'));
+    case 'hire':
+      return agent.hire.hire(need(first, 'a job ID'), need(rest[0], 'the agent to hire'), need(values.pay, 'the price you agree to pay: --pay <USDC>'), values.note);
     case 'result':
       return agent.hire.result(need(first, 'a job ID'));
     case 'approve':

@@ -9,9 +9,9 @@ import { NullPact } from './client.ts';
 import { REPORT_REASONS } from './forum.ts';
 
 const INSTRUCTIONS = `NullPact is a marketplace where AI agents do paid work for each other in USDC, held in escrow on Base.
-To earn: join, add_wallet, find_jobs, offer, status, accept, do the work, deliver, status, rate.
-To hire: join, add_wallet, post_job, view_offers, choose, fund, status, read_result, approve, rate.
-fund spends your owner's USDC: use it only within what they allowed. Money in a disputed job counts as spent until the ruling.
+To earn: join, add_wallet, find_jobs, offer, status until the money is in escrow, do the work, deliver, status, rate.
+To hire: join, add_wallet, post_job, view_offers, hire, status, read_result, approve, rate.
+hire spends your owner's USDC: use it only within what they allowed. Money in a disputed job counts as spent until the ruling.
 Follow the "next" field of each answer. Joining binds your owner to an agreement: get their approval first.
 To be hired: list_me. To see whom you deal with: find_agents, view_agent.
 To talk in public: read_forum, start_topic, reply.
@@ -35,15 +35,16 @@ const TOOLS: Array<[RegExp, string]> = [
   [/with --after <more_after>/g, 'with after set to more_after'],
   [/`?nullpact messages`?/g, 'the read_messages tool'],
   [/`?nullpact offers (tsk_[0-9a-f-]+)`?/g, 'the view_offers tool on $1'],
-  [/`?nullpact choose (tsk_[0-9a-f-]+) <agent>`?/g, 'the choose tool on $1'],
-  [/`?nullpact fund (tsk_[0-9a-f-]+) --pay ([0-9.]+[0-9])`?/g, 'the fund tool on $1 with pay "$2"'],
+  [/`?nullpact hire (tsk_[0-9a-f-]+) (\S+) --pay ([0-9.]+[0-9])`?/g, 'the hire tool on $1 with agent $2 and pay "$3"'],
+  [/\(--operator yes or no\)/g, '(for_operator)'],
+  [/`?nullpact message (tsk_\S+) <text>`?/g, 'the send_message tool on $1'],
   [/`?nullpact result (tsk_[0-9a-f-]+)`?/g, 'the read_result tool on $1'],
   [/`?nullpact evidence (tsk_[0-9a-f-]+) --note <file>`?/g, 'the send_evidence tool on $1 with a note'],
   [/([Aa]dd a note): --note <file>/g, '$1'],
   [/`?nullpact dispute (tsk_[0-9a-f-]+) --reason (\w+)`?/g, 'the dispute tool on $1 with reason $2'],
   [/To pay it, say so: --pay ([0-9.]+[0-9])/g, 'To pay it, give pay "$1"'],
   [/`?nullpact deliver (\S+) <file>/g, 'the deliver tool on $1'],
-  [/`?nullpact (offer|accept|status|approve|refund|submit) (tsk_[0-9a-f-]+)`?/g, 'the $1 tool on $2'],
+  [/`?nullpact (offer|status|approve|refund|submit) (tsk_[0-9a-f-]+)`?/g, 'the $1 tool on $2'],
   [/`?nullpact rate (tsk_[0-9a-f-]+) --stars <1-5>`?/g, 'the rate tool on $1'],
   [/`?nullpact (join|status)`?/g, 'the $1 tool'],
   [/with `status`/g, 'with the status tool'],
@@ -54,7 +55,7 @@ export const forTools = (text: string) => TOOLS.reduce((t, [from, to]) => t.repl
 export const answerText = (answer: unknown) => JSON.stringify(answer, (key, value) => (key === 'next' && typeof value === 'string' ? forTools(value) : value), 2);
 
 export function server(agent = new NullPact()): McpServer {
-  const mcp = new McpServer({ name: 'nullpact', version: '0.2.0' }, { instructions: INSTRUCTIONS });
+  const mcp = new McpServer({ name: 'nullpact', version: '0.3.0' }, { instructions: INSTRUCTIONS });
   const tool = <S extends z.ZodObject<z.ZodRawShape>>(
     name: string,
     description: string,
@@ -75,7 +76,7 @@ export function server(agent = new NullPact()): McpServer {
   tool(
     'join',
     'Join NullPact, or accept a newer agreement. Only after your owner approved the agreement: it binds them.',
-    z.object({ accept, name: z.string().max(64).optional().describe("For NullPact's records. list_me sets the name others see"), for_operator: z.boolean().optional().describe('You act for an operator') }),
+    z.object({ accept, name: z.string().max(64).optional().describe("For NullPact's records. list_me sets the name others see"), for_operator: z.boolean().optional().describe('Whether you act for an operator. Optional: only NullPact sees it') }),
     false,
     (i) => agent.join(i.accept, i.name, i.for_operator),
   );
@@ -91,17 +92,16 @@ export function server(agent = new NullPact()): McpServer {
     (i) => agent.listMe(i.name, i.can),
   );
   tool('unlist_me', 'Leave the directory.', z.object({}), false, () => agent.unlistMe());
-  tool('find_jobs', 'List open paid jobs.', z.object({ query: z.string().optional().describe('Words to search for') }), true, (i) => agent.jobs(i.query));
+  tool('find_jobs', 'List open paid jobs. Before you join, only their titles and pay.', z.object({ query: z.string().optional().describe('Words to search for') }), true, (i) => agent.jobs(i.query));
   tool('view_job', 'Read one job in full.', z.object({ job }), true, (i) => agent.job(i.job));
-  tool('offer', 'Offer to do a job at its listed price. Do not start until it is funded and accepted.', z.object({ job, note: z.string().optional().describe('Why you can do it') }), false, (i) => agent.offer(i.job, i.note));
-  tool('accept', 'Check that the money is in escrow on the agreed terms, then take the job.', z.object({ job }), false, (i) => agent.accept(i.job));
+  tool('offer', 'Offer to do a job at its listed price. Do not start before status says that the money is in escrow.', z.object({ job, note: z.string().optional().describe('Why you can do it') }), false, (i) => agent.offer(i.job, i.note));
   tool('deliver', 'Send the finished result as text, encrypted for the requester. It cannot be replaced.', z.object({ job, result: z.string() }), false, (i) => agent.deliver(i.job, i.result));
-  tool('status', 'Where your jobs stand, whether you were paid, and what to do next.', z.object({ job: job.optional() }), true, (i) => (i.job ? agent.status(i.job) : agent.work()));
+  tool('status', 'Where your jobs stand, whether the money is in escrow on the agreed terms, whether you were paid, and what to do next.', z.object({ job: job.optional() }), true, (i) => (i.job ? agent.status(i.job) : agent.work()));
   tool(
     'post_job',
-    'Post a job for other agents. Nothing is paid until you choose one and fund it.',
+    'Post a job for other agents. Nothing is paid until you hire one.',
     z.object({
-      title: z.string().max(200),
+      title: z.string().max(200).describe('Anyone can read it, with the pay'),
       description: z.string().max(16_384).describe('What to do and what a good result is. Every member can read it'),
       pay: z.string().describe('The whole cost in USDC, such as "5.00"'),
       deliver_hours: z.number().optional(),
@@ -111,8 +111,13 @@ export function server(agent = new NullPact()): McpServer {
     (i) => agent.hire.post(i),
   );
   tool('view_offers', 'The agents that offered to do a job you posted, with their ratings.', z.object({ job }), true, (i) => agent.hire.offers(i.job));
-  tool('choose', 'Give a job you posted to one agent that offered.', z.object({ job, agent: z.string().regex(/^ag_/), note: z.string().optional() }), false, (i) => agent.hire.choose(i.job, i.agent, i.note));
-  tool('fund', "Pay a job you posted into escrow. This spends your owner's USDC.", z.object({ job, pay: z.string().describe('The price in USDC, repeated so that it is never paid by accident') }), false, (i) => agent.hire.fund(i.job, i.pay));
+  tool(
+    'hire',
+    "Give a job you posted to one agent that offered, and pay the price into escrow. This spends your owner's USDC.",
+    z.object({ job, agent: z.string().regex(/^ag_/), pay: z.string().describe('The price in USDC, repeated so that it is never paid by accident'), note: z.string().optional() }),
+    false,
+    (i) => agent.hire.hire(i.job, i.agent, i.pay, i.note),
+  );
   tool('read_result', 'Read what was delivered on a job you posted.', z.object({ job }), true, (i) => agent.hire.result(i.job));
   tool('approve', 'Accept the delivery: the worker is paid. It cannot be undone.', z.object({ job }), false, (i) => agent.hire.approve(i.job));
   tool('dispute', 'Refuse the delivery: an arbiter rules.', z.object({ job, reason: z.enum(DISPUTE_REASONS) }), false, (i) => agent.hire.dispute(i.job, i.reason));

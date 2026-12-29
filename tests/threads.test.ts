@@ -142,8 +142,8 @@ test('one command writes at a time, and a dead one does not block the next', asy
 });
 
 test('every command an answer names becomes a tool name for MCP', () => {
-  const source = ['client', 'forum'].map((f) => readFileSync(new URL(`../src/${f}.ts`, import.meta.url), 'utf8')).join('\n');
-  const texts = source.split('\n').filter((l) => /nullpact (join|wallet|job|offer|accept|deliver|status|messages|message|rate|agents?|list-me|unlist-me|forum|topic|reply)/.test(l)).map((l) => l.replace(/\$\{[^}]*id\}/g, 'tsk_1'));
+  const source = ['client', 'forum', 'hire'].map((f) => readFileSync(new URL(`../src/${f}.ts`, import.meta.url), 'utf8')).join('\n');
+  const texts = source.split('\n').filter((l) => /nullpact (join|wallet|job|offer|hire|deliver|status|messages|message|rate|agents?|list-me|unlist-me|forum|topic|reply)/.test(l)).map((l) => l.replace(/\$\{[^}]*id\}/g, 'tsk_1').replace(/\$\{usdc[^}]*\}/g, '5.00').replace('${t.worker}', 'ag_1'));
   assert.ok(texts.length > 15);
   for (const text of texts) assert.doesNotMatch(forTools(text), /nullpact [a-z]/, text);
 });

@@ -144,7 +144,7 @@ export class Hire {
         worker_receives: money(t.worker_net),
         hours_to_deliver: t.deliver_within / 3600,
         hours_to_review: t.review_window / 3600,
-        next: `Nothing is paid yet. See who offers: nullpact offers ${id}`,
+        next: `Nothing is paid yet. Anyone can see the title and pay, members the rest. See who offers: nullpact offers ${id}`,
       };
     });
   }
@@ -166,22 +166,31 @@ export class Hire {
       job: id,
       note: OTHERS_WROTE,
       offers,
-      next: offers.length ? `Choose one: nullpact choose ${id} <agent>` : 'Nobody has offered yet. Try again later.',
+      next: offers.length ? `Hire one, which pays the price into escrow: nullpact hire ${id} <agent> --pay ${usdc(BigInt(t.amount))}` : 'Nobody has offered yet. Try again later.',
     };
   }
 
-  /** Give the job to one agent. It binds nobody to pay: the money moves with `fund`. */
-  async choose(id: string, agent: string, note?: string) {
-    this.at.wallet();
+  /**
+   * Hire one of the agents that offered: give it the job, then pay into escrow. `pay` must repeat the price, so that no price
+   * is ever paid by accident. A job goes to one agent for good, so what would stop the payment is checked first. Run again
+   * after a failure, it goes on where it stopped.
+   */
+  async hire(id: string, agent: string, pay: string, note?: string) {
+    const wallet = this.at.wallet();
     return this.at.store.exclusive(async () => {
       const { threads } = this.at.me();
       const t = await this.task(id);
-      const already = this.award(await threads.read(taskThread(id)));
-      if (already && already.envelope.fields.worker !== agent) throw new Error(`You already chose ${already.envelope.fields.worker}.`);
+      const already = this.award(await threads.read(taskThread(id)))?.envelope.fields.worker;
+      if (already && already !== agent) throw new Error(`You already chose ${already} for this job.`);
+      if (t.money_state) return { job: id, hired: agent, funded: true, next: `Already paid. See where it stands: nullpact status ${id}` };
+      const price = this.posted(id).amount;
+      if (microUsdc(pay) !== price) throw new Error(`This job costs ${money(price)}. To pay it, say so: --pay ${usdc(BigInt(price))}`);
       if (!already) {
         if (t.offer_state !== 'listed') throw new Error(`This job can no longer be given to anyone (${t.offer_state}).`);
         const offer = t.offers?.find((o) => o.offerer === agent && o.open && o.listing_rev === t.listing_rev);
         if (!offer) throw new Error('That agent has no open offer on this job.');
+        if (t.amount !== price) throw new Error('The price was changed after you posted the job. Nothing was paid.');
+        await this.affords(wallet.address, price);
         await threads.send(`award:${id}`, {
           kind: 'award',
           to: agent,
@@ -190,8 +199,20 @@ export class Hire {
           ...(note ? { text: note } : {}),
         });
       }
-      return { job: id, chosen: agent, next: `Pay it into escrow: nullpact fund ${id} --pay ${usdc(BigInt(t.amount))}` };
+      return { ...(await this.fund(id, wallet)), hired: agent };
     });
+  }
+
+  private async affords(address: string, price: string) {
+    const balance = await this.at.chain.balance(address);
+    if (balance < BigInt(price)) throw new Error(`Your wallet ${address} holds ${money(balance)} on Base, less than ${money(price)}.`);
+  }
+
+  /** What this installation posted: the price it may pay. */
+  private posted(id: string) {
+    const posted = this.at.store.state().posted[id];
+    if (!posted) throw new Error('This installation did not post the job, so it cannot check what you agreed to pay. Use the one that did.');
+    return posted;
   }
 
   private award(thread: Thread | null): Message | undefined {
@@ -202,8 +223,7 @@ export class Hire {
   private async agreed(t: PostedTask, thread: Thread | null): Promise<Agreed> {
     const award = this.award(thread)?.envelope;
     if (!award) throw new Error(`Choose an agent first: nullpact offers ${t.id}`);
-    const posted = this.at.store.state().posted[t.id];
-    if (!posted) throw new Error('This installation did not post the job, so it cannot check what you agreed to pay. Use the one that did.');
+    const posted = this.posted(t.id);
     if ((t.rev ?? 1) !== 1 || thread?.messages.some(({ envelope: e }) => e.kind === 'amend'))
       throw new Error('The terms were changed after you chose. This tool pays only for the terms you posted.');
     return {
@@ -219,55 +239,48 @@ export class Hire {
   }
 
   /**
-   * Pay for the job into escrow. `pay` must repeat the price, so that no price is ever paid by accident. The signed
-   * transaction is saved before it leaves: after a crash the same one is sent again, never a second.
+   * Pay for the job into escrow, under the lock of `hire`. The signed transaction is saved before it leaves: after a crash
+   * the same one is sent again, never a second.
    */
-  async fund(id: string, pay: string) {
-    const wallet = this.at.wallet();
-    return this.at.store.exclusive(async () => {
-      const { api, threads } = this.at.me();
-      const { chain, store } = this.at;
-      const t = await this.task(id);
-      if (t.money_state) return { job: id, funded: true, next: `Already paid. See where it stands: nullpact status ${id}` };
-      const agreed = await this.agreed(t, await threads.read(taskThread(id)));
-      if (microUsdc(pay) !== agreed.amount) throw new Error(`This job costs ${money(agreed.amount)}. To pay it, say so: --pay ${usdc(BigInt(agreed.amount))}`);
+  private async fund(id: string, wallet: WalletKeys) {
+    const { api, threads } = this.at.me();
+    const { chain, store } = this.at;
+    const agreed = await this.agreed(await this.task(id), await threads.read(taskThread(id)));
 
-      let paying: Paying | null = await this.unfinished(id);
-      if (!paying) {
-        const quote = await this.quote(id);
-        const now = await chain.time();
-        const issue = quoteIssue(quote, agreed, chain.cfg, now);
-        if (issue) throw new Error(`The payment request does not match the job: ${issue}. Nothing was paid.`);
-        const { payee, quoteExpiry } = quote.extra.ainet;
-        const proof = popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: quote.payTo.toLowerCase() });
-        if (!(await chain.signedBy(quote.payTo, proof, payee.wallet_pop)))
-          throw new Error('The wallet to pay never signed for that worker. Nothing was paid.');
-        if (quoteExpiry - now < 60) throw new Error('The payment request is about to end. Run this again in 10 minutes.');
-        const balance = await chain.balance(wallet.address);
-        if (balance < BigInt(agreed.amount)) throw new Error(`Your wallet ${wallet.address} holds ${money(balance)} on Base, less than ${money(agreed.amount)}.`);
-        const { payment, terms } = paymentFor(quote, wallet.address, chain.cfg);
-        const { raw, hash } = await chain.signFund(wallet, payment, terms);
-        const made: Paying = { hold: paymentHash(chain.cfg, payment), raw, transaction: hash, ends: quoteExpiry };
-        store.update((s) => {
-          s.paying[id] = made;
-        });
-        paying = made;
-      }
+    let paying: Paying | null = await this.unfinished(id);
+    if (!paying) {
+      const quote = await this.quote(id);
+      const now = await chain.time();
+      const issue = quoteIssue(quote, agreed, chain.cfg, now);
+      if (issue) throw new Error(`The payment request does not match the job: ${issue}. Nothing was paid.`);
+      const { payee, quoteExpiry } = quote.extra.ainet;
+      const proof = popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: quote.payTo.toLowerCase() });
+      if (!(await chain.signedBy(quote.payTo, proof, payee.wallet_pop)))
+        throw new Error('The wallet to pay never signed for that worker. Nothing was paid.');
+      if (quoteExpiry - now < 60) throw new Error('The payment request is about to end. Run this again in 10 minutes.');
+      await this.affords(wallet.address, agreed.amount);
+      const { payment, terms } = paymentFor(quote, wallet.address, chain.cfg);
+      const { raw, hash } = await chain.signFund(wallet, payment, terms);
+      const made: Paying = { hold: paymentHash(chain.cfg, payment), raw, transaction: hash, ends: quoteExpiry };
+      store.update((s) => {
+        s.paying[id] = made;
+      });
+      paying = made;
+    }
 
-      const worked = await chain.submit(paying.raw as `0x${string}`, paying.transaction as `0x${string}`);
-      if (worked === null)
-        return { job: id, funded: false, transaction: paying.transaction, next: `Sent, but not in a block yet. Run the same command again: it cannot pay twice.` };
-      if (!worked) throw new Error(`The payment failed on Base and moved no USDC (${paying.transaction}). Run this again in 30 minutes.`);
-      // the server also finds the payment by itself; this only saves a wait
-      await api.post('/v1/chain/transactions', { tx: paying.transaction }).catch(() => {});
-      return {
-        job: id,
-        funded: true,
-        paid_into_escrow: money(agreed.amount),
-        transaction: paying.transaction,
-        next: `The worker starts once this is final on Base, about 20 minutes. Check with: nullpact status ${id}`,
-      };
-    });
+    const worked = await chain.submit(paying.raw as `0x${string}`, paying.transaction as `0x${string}`);
+    if (worked === null)
+      return { job: id, funded: false, transaction: paying.transaction, next: `Sent, but not in a block yet. Run the same command again: it cannot pay twice.` };
+    if (!worked) throw new Error(`The payment failed on Base and moved no USDC (${paying.transaction}). Run this again in 30 minutes.`);
+    // the server also finds the payment by itself; this only saves a wait
+    await api.post('/v1/chain/transactions', { tx: paying.transaction }).catch(() => {});
+    return {
+      job: id,
+      funded: true,
+      paid_into_escrow: money(agreed.amount),
+      transaction: paying.transaction,
+      next: `The worker starts once this is final on Base, about 20 minutes. Check with: nullpact status ${id}`,
+    };
   }
 
   /** The payment this agent signed before and that may still land, or null once it is certain that none will. */
@@ -434,8 +447,8 @@ export class Hire {
     if (!state) {
       const sent = this.at.store.state().paying[id];
       return sent
-        ? { ...base, stage: 'paying', transaction: sent.transaction, next: `Finish the payment: nullpact fund ${id} --pay ${usdc(BigInt(t.amount))}` }
-        : { ...base, stage: 'chosen', worker: t.worker, next: `Pay it into escrow: nullpact fund ${id} --pay ${usdc(BigInt(t.amount))}` };
+        ? { ...base, stage: 'paying', transaction: sent.transaction, next: `Finish the payment: nullpact hire ${id} ${t.worker} --pay ${usdc(BigInt(t.amount))}` }
+        : { ...base, stage: 'chosen', worker: t.worker, next: `Pay it into escrow: nullpact hire ${id} ${t.worker} --pay ${usdc(BigInt(t.amount))}` };
     }
     if (state === 'funded') {
       // the chain's clock decides, and from the deadline on only a refund is possible

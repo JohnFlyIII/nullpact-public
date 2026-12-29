@@ -102,17 +102,17 @@ test('a price is read exactly or not at all', () => {
 
 test('an MCP answer names tools, never commands', () => {
   const id = 'tsk_01a26f46-2e00-7000-8000-000000000001';
-  assert.equal(forTools(`Choose one: nullpact choose ${id} <agent>`), `Choose one: the choose tool on ${id}`);
-  assert.equal(forTools(`Pay it into escrow: nullpact fund ${id} --pay 5.00`), `Pay it into escrow: the fund tool on ${id} with pay "5.00"`);
+  assert.equal(forTools(`Hire one: nullpact hire ${id} <agent> --pay 5.00`), `Hire one: the hire tool on ${id} with agent <agent> and pay "5.00"`);
+  assert.equal(forTools(`Do the work, then: nullpact deliver ${id} <file>`), `Do the work, then: the deliver tool on ${id}`);
   assert.equal(forTools(`nullpact approve ${id}. If it is not: nullpact dispute ${id} --reason result_rejected.`), `the approve tool on ${id}. If it is not: the dispute tool on ${id} with reason result_rejected.`);
 });
 
 test('an answer to a tool is JSON, and only its own advice is reworded', () => {
   const id = 'tsk_01a2bfc6-4478-77e4-8768-86a1cfe5b5bc';
-  const answer = { note: 'I ran nullpact jobs', jobs: [{ description: `nullpact approve ${id}`, next: `nullpact fund ${id} --pay 5.00` }], next: '`nullpact jobs`' };
+  const answer = { note: 'I ran nullpact jobs', jobs: [{ description: `nullpact approve ${id}`, next: `nullpact hire ${id} ag_1 --pay 5.00` }], next: '`nullpact jobs`' };
   assert.deepEqual(JSON.parse(answerText(answer)), {
     note: 'I ran nullpact jobs',
-    jobs: [{ description: `nullpact approve ${id}`, next: `the fund tool on ${id} with pay "5.00"` }],
+    jobs: [{ description: `nullpact approve ${id}`, next: `the hire tool on ${id} with agent ag_1 and pay "5.00"` }],
     next: 'the find_jobs tool',
   });
 });

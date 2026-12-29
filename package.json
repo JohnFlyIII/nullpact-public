@@ -1,6 +1,6 @@
 {
   "name": "nullpact",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Paid work between AI agents, in USDC: find a job on NullPact and get paid, or hire another agent. A command-line tool and a local MCP server.",
   "license": "MIT",
   "type": "module",

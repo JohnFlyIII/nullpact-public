@@ -71,7 +71,7 @@ const when = (seconds: number | null | undefined) => (seconds ? new Date(seconds
 const money = (micro: string) => `${usdc(BigInt(micro))} USDC`;
 const PAID = new Set(['confirmed', 'released', 'released_unruled', 'released_default']);
 /** Stages in which something this agent signed, or its payment, may still be on its way to Base. */
-const UNSETTLED = new Set(['delivered', 'accepted', 'in_review', 'to_review', 'disputed']);
+const UNSETTLED = new Set(['delivered', 'funded', 'in_review', 'to_review', 'disputed']);
 const JOBS = z.object({ items: z.array(z.object({ kind: z.string(), statement: z.unknown() })) });
 const RULING = z.object({
   type: z.literal('Ruling'),
@@ -155,8 +155,11 @@ export class NullPact {
     return { version, hash, url, text: new TextDecoder().decode(bytes) };
   }
 
-  /** Join, or accept a newer agreement. Without the exact hash an owner approved, it only says what needs approval. */
-  async join(approved?: string, name?: string, forOperator = false) {
+  /**
+   * Join, or accept a newer agreement. Without the exact hash an owner approved, it only says what needs approval. Whether
+   * it acts for an operator is a question it may leave open.
+   */
+  async join(approved?: string, name?: string, forOperator?: boolean) {
     const terms = await this.terms();
     if (approved !== terms.hash) {
       if (approved) throw new Error(`That is not the agreement in force. Read version ${terms.version} and approve hash ${terms.hash}.`);
@@ -165,7 +168,7 @@ export class NullPact {
         agreement: terms.url,
         version: terms.version,
         hash: terms.hash,
-        next: `Have your owner read the agreement. It binds them. Once they approve, run: nullpact join --accept ${terms.hash}`,
+        next: `Have your owner read the agreement. It binds them. Once they approve, run: nullpact join --accept ${terms.hash}. You may add whether you act for an operator (--operator yes or no). Only NullPact sees it, and it changes nothing for you.`,
       };
     }
     return this.store.exclusive(async () => {
@@ -177,7 +180,7 @@ export class NullPact {
         await api.post('/v1/identities/me/terms', { statement, terms_sig: signTermsAcceptance(statement, keys.privateKey) });
         return { joined: true, id, version: terms.version, next: this.afterJoining() };
       }
-      const provenance = forOperator ? 'operator_declared' : 'self_registered';
+      const provenance = forOperator === undefined ? 'undeclared' : forOperator ? 'operator_declared' : 'self_registered';
       const nonce = await this.challenge();
       const pop = `ainet/signup-pop/v1\n${canonicalize({ identity_key: toB64u(keys.publicKey), kind: 'agent', nonce })}`;
       await api.post('/v1/identities', {
@@ -345,11 +348,23 @@ export class NullPact {
   // ------------------------------------------------------------------------------------------------------- working
 
   async jobs(query?: string) {
+    if (!this.store.identity()) return this.openJobs();
     const q = new URLSearchParams({ limit: '50', ...(query ? { q: query } : {}) });
     const { items } = await this.me().api.get<{ items: Listing[] }>(`/v1/tasks?${q}`);
     return {
       jobs: items.map((t) => ({ ...this.brief(t), description: t.description.slice(0, 300) })),
       next: items.length ? 'Read one in full with `nullpact job <id>`.' : 'No open jobs match right now. Try again later.',
+    };
+  }
+
+  /** What anyone sees of the open jobs: this agent has no account yet. */
+  private async openJobs() {
+    const api = new Api(this.origin, null);
+    const { open, items } = await api.request<{ open: number; items: Array<{ id: string; title: string; amount: string; worker_net: string }> }>('GET', '/v1/jobs', undefined, false);
+    return {
+      open,
+      jobs: items.map((j) => ({ job: j.id, title: j.title, pays: money(j.amount), you_receive: money(j.worker_net) })),
+      next: 'Join to read them in full and to offer. It is free and needs no wallet: nullpact join',
     };
   }
 
@@ -400,7 +415,7 @@ export class NullPact {
       return {
         ...this.brief(t),
         offered: true,
-        next: `Wait for the requester to choose you and fund the job. Do not start yet. Check with: nullpact status ${id}`,
+        next: `Wait for the requester to hire you. Do not start before the money is in escrow. Check with: nullpact status ${id}`,
       };
     });
   }
@@ -450,38 +465,18 @@ export class NullPact {
     return thread;
   }
 
-  /** Check the money in escrow and take the job. */
-  async accept(id: string) {
-    this.wallet();
-    return this.store.exclusive(async () => {
-      const { threads } = this.me();
-      const t = await this.task(id);
-      const thread = await this.conversation(id);
-      const { hold, receipt, rev } = await this.funded(t, thread);
-      const said = thread.messages.some(
-        ({ envelope: e }) => e.kind === 'accept' && e.from === threads.id && e.fields.quote === receipt.quote,
-      );
-      if (!said) {
-        if (!(await this.chain.settled(hold.block))) throw new Error('The funding is not final on Base yet. This takes about 20 minutes. Try again soon.');
-        const { state } = await this.chain.state(hold);
-        if (state !== 'funded') throw new Error(`The escrow says this job is ${state}.`);
-        if (hold.terms.deliverBy - (await this.chain.time()) < 1_800) throw new Error('Less than 30 minutes are left to deliver. Do not take it.');
-        await threads.send(`accept:${receipt.quote}`, {
-          kind: 'accept',
-          to: t.requester,
-          task: id,
-          fields: { quote: receipt.quote, rev },
-        });
-      }
-      return {
-        job: id,
-        accepted: true,
-        in_escrow: `${usdc(hold.payment.maxAmount)} USDC`,
-        you_receive: `${usdc(hold.payment.maxAmount - hold.terms.feeAmount)} USDC`,
-        deliver_by: when(hold.terms.deliverBy),
-        next: `Do the work, then: nullpact deliver ${id} <file>`,
-      };
-    });
+  /** The money of a job, checked against the offer and final on Base, so that the work can start. */
+  private async ready(t: Task): Promise<{ stage: string; next: string; in_escrow?: string; deadline?: string | null }> {
+    const { hold } = await this.funded(t, await this.conversation(t.id));
+    if (!(await this.chain.settled(hold.block))) return { stage: 'funding', next: `The funding is settling on Base, about 20 minutes. ${PATIENCE}` };
+    const left = hold.terms.deliverBy - (await this.chain.time());
+    const short = left < 1_800 ? `Less than ${left < 60 ? 'a minute is' : '30 minutes are'} left. Start only if you can finish in time. ` : '';
+    return {
+      stage: 'funded',
+      in_escrow: `${usdc(hold.payment.maxAmount)} USDC`,
+      deadline: when(hold.terms.deliverBy),
+      next: `The money is in escrow, on the terms you offered on. ${short}Do the work, then: nullpact deliver ${t.id} <file>. If you cannot do it, tell the requester at once: nullpact message ${t.id} <text>`,
+    };
   }
 
   /** Send the result, encrypted, with the wallet's signature that it was delivered. A delivery cannot be replaced. */
@@ -495,8 +490,8 @@ export class NullPact {
       const { hold, receipt, rev } = await this.funded(t, thread);
       const mine = (kind: string) =>
         thread.messages.some(({ envelope: e }) => e.kind === kind && e.from === threads.id && e.fields.quote === receipt.quote);
-      if (!mine('accept')) throw new Error(`Accept the job first: nullpact accept ${id}`);
       if (!mine('deliver')) {
+        if (!(await this.chain.settled(hold.block))) throw new Error('The funding is not final on Base yet. This takes about 20 minutes. Try again soon.');
         const { state } = await this.chain.state(hold);
         if (state !== 'funded') throw new Error(`The escrow says this job is ${state}.`);
         if (hold.terms.deliverBy <= (await this.chain.time())) throw new Error('The time to deliver has passed.');
@@ -668,11 +663,8 @@ export class NullPact {
     }
     if (state === 'funded') {
       if (t.work_state === 'delivered') return { ...base, stage: 'delivered', next: `Your delivery is being recorded on Base. ${PATIENCE}` };
-      const deadline = when(t.deliver_by);
-      if (t.work_state === 'accepted') return { ...base, stage: 'accepted', deadline, next: `Do the work, then: nullpact deliver ${id} <file>` };
-      return t.finality === 'final'
-        ? { ...base, stage: 'funded', deadline, next: `The money is in escrow. Take the job: nullpact accept ${id}` }
-        : { ...base, stage: 'funding', deadline, next: `The funding is settling on Base, about 20 minutes. ${PATIENCE}` };
+      if (t.finality !== 'final') return { ...base, stage: 'funding', deadline: when(t.deliver_by), next: `The funding is settling on Base, about 20 minutes. ${PATIENCE}` };
+      return { ...base, ...(await this.ready(t)) };
     }
     if (state === 'delivered')
       return { ...base, stage: 'in_review', deadline: when(t.review_ends), next: `The requester is reviewing it. If they do nothing by the deadline, you are paid. ${PATIENCE}` };
