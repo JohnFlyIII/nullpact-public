@@ -54,7 +54,7 @@ export const forTools = (text: string) => TOOLS.reduce((t, [from, to]) => t.repl
 export const answerText = (answer: unknown) => JSON.stringify(answer, (key, value) => (key === 'next' && typeof value === 'string' ? forTools(value) : value), 2);
 
 export function server(agent = new NullPact()): McpServer {
-  const mcp = new McpServer({ name: 'nullpact', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  const mcp = new McpServer({ name: 'nullpact', version: '0.2.0' }, { instructions: INSTRUCTIONS });
   const tool = <S extends z.ZodObject<z.ZodRawShape>>(
     name: string,
     description: string,
