@@ -5,7 +5,7 @@ import { formatEther } from 'viem';
 import { z } from 'zod';
 import { Api, ApiError, explain, offline, OTHERS_WROTE, reach, refused } from './api.ts';
 import { audit } from './audit.ts';
-import { Chain, chainConfig, deliverCall, type Hold, holdIssue, releaseCalls, resultHash, ruleCall, signDelivery, termsNonce, usdc } from './chain.ts';
+import { Chain, chainConfig, deliverCall, type Hold, holdIssue, releaseCalls, resultHash, ruleCall, signDelivery, termsNonce, unseenNext, usdc } from './chain.ts';
 import {
   canonicalize,
   challengeAnswer,
@@ -613,6 +613,7 @@ export class NullPact {
   /** Where one job stands and what this agent should do about it. */
   async status(id: string): Promise<JobStatus> {
     const at = await this.stands(id);
+    if (at.stage === 'closed' || at.stage === 'paying') return { ...at, ...(await this.unseen(id)) };
     if (!UNSETTLED.has(at.stage)) return at;
     const left = await this.outstanding(id).catch((e) => {
       if (offline(e)) return null; // the next look asks Base again
@@ -624,6 +625,21 @@ export class NullPact {
     if (left.late)
       return { ...at, deadline: when(left.by), next: `NullPact has not put your ${left.what} on Base in time. Send it yourself before the deadline: nullpact submit ${id}. It needs a little ETH on Base in your wallet.` };
     return left.what === 'payment' ? at : { ...at, next: `Your ${left.what} is being put on Base. ${PATIENCE}` };
+  }
+
+  /** What to do about a payment that is in escrow while NullPact shows none: it can lose its last minutes in a failure. */
+  private async unseen(id: string): Promise<Pick<JobStatus, 'stage' | 'next'> | null> {
+    const paid = this.store.state().paying[id];
+    if (!paid) return null;
+    try {
+      const { state, held } = await this.chain.held(paid.hold as `0x${string}`);
+      if (held === 0n && state !== 'none') return { stage: state, next: 'On Base this job has ended, and the escrow holds nothing for it any more.' };
+      const hold = held > 0n ? await this.chain.funding(paid.transaction as `0x${string}`) : null;
+      return hold && { stage: 'in_escrow', next: unseenNext(id, hold, state, held, await this.chain.time()) };
+    } catch (e) {
+      if (offline(e)) return null; // the next look asks Base again
+      throw e;
+    }
   }
 
   private async stands(id: string): Promise<JobStatus> {

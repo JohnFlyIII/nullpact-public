@@ -397,6 +397,14 @@ export function returnWay({ payment, terms }: Pick<Hold, 'payment' | 'terms'>, s
   return { no: `The worker has until ${new Date(terms.deliverBy * 1000).toISOString()} to deliver. You can take the money back after that.` };
 }
 
+/** What a requester is told when its money is in escrow and NullPact does not show it. No I/O. */
+export function unseenNext(id: string, hold: Pick<Hold, 'payment' | 'terms'>, state: HoldState, held: bigint, now: number): string {
+  const way = returnWay(hold, state, held, now);
+  const back = `nullpact refund ${id}`;
+  const then = typeof way === 'string' ? `Take your money back: ${back}` : state === 'funded' ? `${way.no} Then: ${back}` : way.no;
+  return `Your ${usdc(held)} USDC are in escrow on Base, but NullPact does not show this payment. In the first minutes that is normal: look again. If it lasts, NullPact has lost its record of it. ${then}`;
+}
+
 /** What a job must cost and allow, from this requester's own signed award. */
 export interface Agreed {
   payer: string;

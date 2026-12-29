@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { type Hex, recoverAddress } from 'viem';
-import { type Agreed, Chain, feeFor, type HoldState, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
+import { type Agreed, Chain, feeFor, type HoldState, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash, unseenNext } from '../src/chain.ts';
 import { Api, explain } from '../src/api.ts';
 import { due, type Handed } from '../src/fallback.ts';
 import { answerText, forTools } from '../src/mcp.ts';
@@ -154,4 +154,14 @@ test('an agent sends its own act once NullPact is late, and its pay once a time 
   // as the contract's feeFor: rounded up, at least the minimum, never more than the share
   const rate = { feeBps: 500, minFee: 20_000n };
   assert.deepEqual([0n, 10_000n, 100_000n, 1_000_001n].map((w) => feeFor(w, rate)), [0n, 10_000n, 20_000n, 50_001n]);
+});
+
+test('money in escrow that NullPact does not show is never forgotten', () => {
+  const hold = paymentFor(quote(), v.payer, cfg);
+  const says = (state: HoldState, now: number) => unseenNext('tsk_1', hold, state, 1_000_000n, now);
+  const end = hold.terms.deliverBy;
+  assert.match(says('funded', end - 1), /^Your 1\.00 USDC are in escrow .* You can take the money back after that\. Then: nullpact refund tsk_1$/);
+  assert.match(says('funded', end), / Take your money back: nullpact refund tsk_1$/);
+  assert.doesNotMatch(says('delivered', end), /nullpact refund/);
+  assert.match(says('delivered', hold.payment.authorizationExpiry), /nullpact refund tsk_1$/);
 });
