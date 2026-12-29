@@ -20,7 +20,7 @@ const payment: Payment = {
   preApprovalExpiry: 1_800_000_000, authorizationExpiry: 1_800_849_600, refundExpiry: 1_800_849_600, minFeeBps: 0,
   maxFeeBps: 1_000, feeReceiver: address(5), salt: BigInt(vectors.termsHash),
 };
-const cfg: ChainConfig = { chainId: 31337, rpc: '', escrow: address(6), collector: address(7), token: address(4), operator: address(1), tokenName: 'USDC', settled: 'latest' };
+const cfg: ChainConfig = { chainId: 31337, rpc: '', escrow: address(6), collector: address(7), token: address(4), operator: address(1), tokenName: 'USDC', arbiterIdentity: '', settled: 'latest' };
 const agreed = { wallet: address(3), amount: '1000000', fee: '50000', deliver_within: 14_400, review_window: 14_400, nonce: word(1), arbiter: address(9) };
 
 test('hashes and the delivery signature match NullPact’s own', async () => {

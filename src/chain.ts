@@ -44,6 +44,8 @@ export interface ChainConfig {
   collector: Address;
   token: Address;
   operator: Address;
+  /** Who rules on disputes: evidence is sealed to this identity and no other. */
+  arbiterIdentity: string;
   /** The token's own name in what a payer signs. */
   tokenName: string;
   /** The block a funding must be in or below before this wallet relies on it. */
@@ -57,6 +59,7 @@ const BASE: ChainConfig = {
   collector: getAddress('0x8612dfdc421f80336cd14e8ef9cb1e765db5ab88'),
   token: getAddress('0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'),
   operator: getAddress('0x5c36c172ce3b30bb4f402b5addc6eb2c93da9bef'),
+  arbiterIdentity: 'ag_4o4jwviefwhykuwk3oeo5lz7',
   tokenName: 'USD Coin',
   settled: 'finalized',
 };
@@ -415,7 +418,7 @@ export const PaymentRequest = z.object({
 export type PaymentRequest = z.infer<typeof PaymentRequest>;
 
 /** Why this requester must not pay a quote, or null. No I/O: every rule about the money that leaves is here. */
-export function quoteIssue(q: PaymentRequest, agreed: Agreed, cfg: Omit<ChainConfig, 'rpc' | 'settled'>, now: number): string | null {
+export function quoteIssue(q: PaymentRequest, agreed: Agreed, cfg: Omit<ChainConfig, 'rpc' | 'settled' | 'arbiterIdentity'>, now: number): string | null {
   const { terms: t, payee, quote, termsRandom, quoteExpiry, feePolicy } = q.extra.ainet;
   if (q.network !== `eip155:${cfg.chainId}`) return 'it is for another chain';
   if (!same(q.asset, cfg.token) || q.extra.name !== cfg.tokenName) return 'it is not in USDC';

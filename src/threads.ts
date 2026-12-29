@@ -7,6 +7,7 @@ import {
   addressingIssue,
   type Body,
   buildKeyPackage,
+  contentKey,
   Envelope,
   type EnvelopeKind,
   fromB64u,
@@ -50,6 +51,8 @@ export interface Message {
   envelope: Envelope;
   body: Body;
   position: number;
+  /** The key of this one message: what a party gives an arbiter to let it read this and nothing else. */
+  key: Uint8Array;
 }
 
 export interface Thread {
@@ -185,7 +188,8 @@ export class Threads {
       if (pkg.envelope !== undefined && pkg.envelope !== envelope.id) throw bad('an envelope uses another one’s key');
       if (addressingIssue(envelope, participantsOf(pkg))) throw bad('an envelope is not between its parties');
       if (!verifyEnvelope(envelope, fromB64u((await this.identity(envelope.from)).identity_key))) throw bad('a signature is wrong');
-      messages.push({ envelope, position, body: openEnvelope(envelope, openKeyPackage(pkg, this.id, this.keys.encryptionPrivateKey)) });
+      const root = openKeyPackage(pkg, this.id, this.keys.encryptionPrivateKey);
+      messages.push({ envelope, position, body: openEnvelope(envelope, root), key: contentKey(root, envelope.id) });
     }
 
     // a job's shared thread must begin with the requester's own award to the worker

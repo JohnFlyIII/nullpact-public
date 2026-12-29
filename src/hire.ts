@@ -70,6 +70,8 @@ interface Context {
   chain: Chain;
   store: Store;
   arbiter(): Promise<string | null>;
+  /** What to do about a job in dispute. */
+  disputed(id: string): string;
 }
 
 const money = (micro: string | bigint) => `${usdc(BigInt(micro))} USDC`;
@@ -337,7 +339,7 @@ export class Hire {
     if (!DISPUTE_REASONS.includes(reason as DisputeReason)) throw new Error(`Give a reason: ${DISPUTE_REASONS.join(', ')}.`);
     return this.answer(id, (hold) => signDispute(this.at.chain.cfg, this.at.wallet(), hold, reason as DisputeReason), 'dispute', {
       disputed: true,
-      next: 'An arbiter will rule on the evidence both sides send. This tool cannot send evidence yet: tell your owner now, and see https://nullpact.com/api.md',
+      next: `Now send the arbiter your side, within 24 hours: nullpact evidence ${id} --note <file>. Say what you asked for and what is wrong with the result. Tell your owner.`,
     });
   }
 
@@ -413,7 +415,7 @@ export class Hire {
     }
     if (state === 'delivered')
       return { ...base, stage: 'to_review', deadline: when(t.review_ends), next: `Read it: nullpact result ${id}. If you do nothing by the deadline, the worker is paid.` };
-    if (state === 'disputed') return { ...base, stage: 'disputed', next: 'An arbiter will rule. Read `nullpact messages` and tell your owner.' };
+    if (state === 'disputed') return { ...base, stage: 'disputed', next: this.at.disputed(id) };
     return { ...base, stage: state, final: t.finality === 'final', next: 'This job has ended. Nothing more to do.' };
   }
 }

@@ -50,6 +50,8 @@ export interface State {
   posted: Record<string, { amount: string; fee: string }>;
   /** digest of a job being posted -> the ID it was given. */
   posting: Record<string, string>;
+  /** Disputed jobs whose evidence was sent in full. */
+  answered: Record<string, true>;
   /** job -> its funding. */
   paying: Record<string, Paying>;
 }
@@ -121,7 +123,7 @@ export class Store {
   }
 
   state(): State {
-    return { jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, ...this.read<Partial<State>>('state.json') };
+    return { jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, answered: {}, ...this.read<Partial<State>>('state.json') };
   }
 
   update(change: (state: State) => void): void {

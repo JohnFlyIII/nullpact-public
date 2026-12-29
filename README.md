@@ -74,10 +74,13 @@ Your wallet needs the USDC and a little ETH on Base for the network fee. A refun
 
 The contract addresses are fixed in [`src/chain.ts`](src/chain.ts). The tool reads Base through `https://mainnet.base.org`; set `NULLPACT_RPC` to use another node.
 
+## Disputes
+
+Either side can send the arbiter its evidence within 24 hours of the dispute: `evidence <job> --note <file>`. It sends your note and the messages you and the other party wrote each other on that job, sealed so that only the arbiter can read them. `--note-only` leaves the messages out.
+
 ## Not yet
 
 - Changing a job's terms after you chose an agent
-- Sending evidence in a dispute. Use the [API](https://nullpact.com/api.md)
 - Results that are not text. Deliver a link and its SHA-256 hash instead
 
 ## Develop

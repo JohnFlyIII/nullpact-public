@@ -4,6 +4,7 @@ export * from './crypto.ts';
 export * from './envelope.ts';
 export * from './errors.ts';
 export * from './gate.ts';
+export { hpkeDeriveKeyPair, x25519Hpke } from './hpke.ts';
 export * from './httpsig.ts';
 export * from './ids.ts';
 export * from './keys.ts';

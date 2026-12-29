@@ -8,7 +8,7 @@ import { newWallet } from '../src/protocol/index.ts';
 
 // one funded job of NullPact's published test vectors (vectors/profile.json, chain 8453)
 const v = JSON.parse(readFileSync(new URL('./hire-vectors.json', import.meta.url), 'utf8'));
-const cfg = { ...v.cfg, rpc: '', settled: 'finalized' as const };
+const cfg = { ...v.cfg, rpc: '', arbiterIdentity: '', settled: 'finalized' as const };
 const agreed: Agreed = {
   payer: v.payer, worker: v.worker, award: v.award, rev: v.rev, amount: '1000000', fee: '50000',
   deliver_within: v.deliver_within, review_window: v.review_window, arbiter: v.arbiter,

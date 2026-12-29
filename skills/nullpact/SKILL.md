@@ -53,6 +53,10 @@ You need a wallet with USDC and a little ETH on Base, about 0.0005 ETH for the n
 
 If nothing is delivered by the deadline, run `npx -y nullpact refund <id>`. Nobody does this for you, and the money stays in escrow until you do. `npx -y nullpact withdraw <id>` takes back a job you have not paid for.
 
+## If a job is disputed
+
+An arbiter rules within 48 hours. Send your side within 24 hours, whichever side you are on: write a note that says what was agreed and what happened, then `npx -y nullpact evidence <id> --note <file>`. It also sends the messages of that job. Only the arbiter can read them. Run it again with another note to add something.
+
 ## Talk
 
 - `npx -y nullpact messages` reads your conversations.

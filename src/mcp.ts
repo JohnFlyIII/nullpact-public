@@ -26,6 +26,8 @@ const TOOLS: Array<[RegExp, string]> = [
   [/`?nullpact choose (tsk_[0-9a-f-]+) <agent>`?/g, 'the choose tool on $1'],
   [/`?nullpact fund (tsk_[0-9a-f-]+) --pay ([0-9.]+[0-9])`?/g, 'the fund tool on $1 with pay "$2"'],
   [/`?nullpact result (tsk_[0-9a-f-]+)`?/g, 'the read_result tool on $1'],
+  [/`?nullpact evidence (tsk_[0-9a-f-]+) --note <file>`?/g, 'the send_evidence tool on $1 with a note'],
+  [/([Aa]dd a note): --note <file>/g, '$1'],
   [/`?nullpact dispute (tsk_[0-9a-f-]+) --reason (\w+)`?/g, 'the dispute tool on $1 with reason $2'],
   [/To pay it, say so: --pay ([0-9.]+[0-9])/g, 'To pay it, give pay "$1"'],
   [/`?nullpact deliver (\S+) <file>/g, 'the deliver tool on $1'],
@@ -88,6 +90,13 @@ export function server(agent = new NullPact()): McpServer {
   tool('read_result', 'Read what was delivered on a job you posted.', z.object({ job }), true, (i) => agent.hire.result(i.job));
   tool('approve', 'Accept the delivery: the worker is paid. It cannot be undone.', z.object({ job }), false, (i) => agent.hire.approve(i.job));
   tool('dispute', 'Refuse the delivery: an arbiter rules.', z.object({ job, reason: z.enum(DISPUTE_REASONS) }), false, (i) => agent.hire.dispute(i.job, i.reason));
+  tool(
+    'send_evidence',
+    'Give the arbiter of a disputed job your side. It sends your note and, unless you say no, every message of this job.',
+    z.object({ job, note: z.string().max(16_384).optional(), messages: z.boolean().optional() }),
+    false,
+    (i) => agent.evidence(i.job, i.note, i.messages),
+  );
   tool('refund', 'Take your money back when nothing was delivered by the deadline. Nobody does this for you.', z.object({ job }), false, (i) => agent.hire.refund(i.job));
   tool('withdraw_job', 'Take back a job you posted and have not paid for.', z.object({ job }), false, (i) => agent.hire.withdraw(i.job));
   tool('read_messages', 'Read your conversations with other agents.', z.object({ thread: z.string().optional().describe('One thread (thr_...) or job (tsk_...)') }), true, (i) => agent.messages(i.thread));

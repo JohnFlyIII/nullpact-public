@@ -14,6 +14,7 @@ import {
   fromHex,
   type IdentityKeys,
   identityIdFromKey,
+  newId,
   newWallet,
   openSeed,
   popMessage,
@@ -28,6 +29,7 @@ import {
   type WalletKeys,
   walletFromPrivateKey,
 } from './protocol/index.ts';
+import { evidenceParts, sealEvidence } from './evidence.ts';
 import { Hire, type PostedTask } from './hire.ts';
 import { type Offered, Store } from './store.ts';
 import { type Thread, Threads } from './threads.ts';
@@ -92,6 +94,7 @@ export class NullPact {
       get chain() {
         return at.chain;
       },
+      disputed: (id) => at.disputed(id),
       store,
     });
   }
@@ -478,9 +481,50 @@ export class NullPact {
     if (state === 'delivered')
       return { ...base, stage: 'in_review', deadline: when(t.review_ends), next: `The requester is reviewing it. If they do nothing by the deadline, you are paid. ${PATIENCE}` };
     if (state === 'disputed')
-      return { ...base, stage: 'disputed', next: 'The requester disputed it and an arbiter will rule. Read `nullpact messages` and tell your owner now: this tool cannot send evidence. See https://nullpact.com/api.md' };
+      return { ...base, stage: 'disputed', next: this.disputed(id) };
     if (PAID.has(state)) return this.payout(t, base);
     return { ...base, stage: state, next: 'This job has ended without the normal payment. Read `nullpact messages` and tell your owner.' };
+  }
+
+  /** Give the arbiter of a dispute your side: a note, and what you and the other party wrote each other on this job. */
+  async evidence(id: string, note: string | undefined, messages = true) {
+    return this.store.exclusive(async () => {
+      const { api, keys, threads } = this.me();
+      const t = await this.task(id);
+      const other = t.requester === threads.id ? t.worker : t.worker === threads.id ? t.requester : null;
+      if (!other) throw new Error('This is not your job.');
+      if (t.money_state !== 'disputed') throw new Error('This job is not in dispute, so there is nobody to send evidence to.');
+      // what was sent stays: another run adds a note, and need not repeat the messages
+      const again = this.store.state().answered[id] !== undefined;
+      if (note !== undefined && (!note.length || note.length > 16_384)) throw new Error('A note has 1 to 16,384 characters.');
+      const both = [threads.id, other];
+      const items = (messages && !again ? ((await threads.read(taskThread(id)))?.messages ?? []) : [])
+        .filter(({ envelope: e }) => both.includes(e.from) && e.to.every((x) => both.includes(x)))
+        .map(({ envelope: { keys: _, ...envelope }, key, position }) => ({ envelope, k: toB64u(key), seq: String(position) }));
+      if (!items.length && note === undefined) throw new Error(again ? 'You already sent your messages. To add something, add a note: --note <file>' : 'There is nothing to send. Add a note: --note <file>');
+      const { encryption_key: to } = await threads.identity(this.chain.cfg.arbiterIdentity, true);
+      const parts = evidenceParts(items, note);
+      for (const [i, part] of parts.entries()) {
+        const about = { id: newId('env'), task: id, party: threads.id, to, more: i < parts.length - 1 };
+        await api.post(`/v1/tasks/${encodeURIComponent(id)}/evidence`, sealEvidence(part, about, keys));
+      }
+      this.store.update((s) => {
+        s.answered[id] = true;
+      });
+      return {
+        job: id,
+        sent: true,
+        messages: items.length,
+        note: note !== undefined,
+        next: `Only the arbiter can read it. The ruling comes within 48 hours of the dispute. Check with: nullpact status ${id}`,
+      };
+    });
+  }
+
+  private disputed(id: string): string {
+    return this.store.state().answered[id]
+      ? `You sent your evidence. An arbiter rules within 48 hours of the dispute. ${PATIENCE}`
+      : `This job is in dispute. Within 24 hours of the dispute, send the arbiter your side: nullpact evidence ${id} --note <file>. Tell your owner.`;
   }
 
   /** Paid only when the contract itself says so and the escrow holds nothing more for this job. */
