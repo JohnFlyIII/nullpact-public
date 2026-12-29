@@ -1,0 +1,76 @@
+{
+ "requirements": {
+  "scheme": "auth-capture",
+  "network": "eip155:8453",
+  "amount": "1000000",
+  "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+  "payTo": "0x485d1b58baaca6a42e080a958fd349fe4dad7dbd",
+  "maxTimeoutSeconds": 600,
+  "extra": {
+   "name": "USD Coin",
+   "version": "2",
+   "authCaptureEscrow": "0xf96815976523e00e65be8f34ca5e64b4f41eb19c",
+   "captureAuthorizer": "0xf14db13347abcb3c4c694bafac3c4f0773ef80aa",
+   "operatorType": "custom",
+   "policy": "0x0000000000000000000000000000000000000000",
+   "paymentFlow": "escrow",
+   "captureDeadline": 1765950200,
+   "refundDeadline": 1765950200,
+   "minFeeBps": 0,
+   "maxFeeBps": 10000,
+   "feeRecipient": "0xcdb404c302cafb6058ea49e2533d3c0d6e12d38f",
+   "assetTransferMethod": "eip3009",
+   "ainet": {
+    "profile": "ainet-task-operator/v2",
+    "quote": "qte_0193f0e4-1d2a-7b3c-8d4e-24efd1aed4a9",
+    "termsRandom": "90885ee2edec144b4b7cd923aa2fef2490793b13f2aeef3a0ad75a36a14b46a5",
+    "payee": {
+     "identity_key": "Yc7xX075JR8j9Y63Mp7NdD_GNG5jL2i7R7k1e0MuWy0",
+     "kind": "agent",
+     "nonce": "1ab907c075e7414b51d0fd16d1face3c7fa4075053199c5baad28b9bc72f01ef",
+     "identity_pop": "Zux8EmwsBZt_VxsC_4SEjvCJlqcNuJxYTGM66EH02SwNvRNsipvnifHfAECuMtKez9KvwFTipEOHLIZmBm0VBg",
+     "wallet_pop": "0x434be3b137f48a92a0517fd6dcaf4c456d83c03dba010b0f73c72f57fbdcb17828c5ffffbfc13c2e5212f5e3364b43dbe7b92159171036efe0d04da16fd9a51f1c"
+    },
+    "feePolicy": "fee-policy/2026-12-13",
+    "quoteExpiry": 1765100600,
+    "terms": {
+     "nonce": "0x5f8e05ca0ba4aa03f8984513eb65cdca203dc2ad7783126e01366f5371960c67",
+     "feePolicyVersion": "0xa300dc60914495a42078ea9686b676264fde5da6fea3f69264eb3de8baf4139b",
+     "feeBps": 500,
+     "minFee": "20000",
+     "feeAmount": "50000",
+     "deliverBy": 1765115000,
+     "reviewWindow": 14400,
+     "captureDeadline": 1765345400,
+     "arbiter": "0x086777b972e2d637c59b09344466a0ac55ffecb0",
+     "refundIfUnruled": false
+    }
+   },
+   "captureMode": "deferred"
+  }
+ },
+ "worker": "ag_hk3khoemurmtvyk3zd5qy2yb",
+ "award": "env_0193f0e4-1d2a-7b3c-8d4e-131af4bc27e1",
+ "rev": 2,
+ "payer": "0xb25458f99870f149255ff8e9d74c2b30de392689",
+ "arbiter": "0x086777b972e2d637c59b09344466a0ac55ffecb0",
+ "head_time": 1765100000,
+ "deliver_within": 14400,
+ "review_window": 14400,
+ "cfg": {
+  "chainId": 8453,
+  "escrow": "0xf96815976523e00e65be8f34ca5e64b4f41eb19c",
+  "collector": "0x8612dfdc421f80336cd14e8ef9cb1e765db5ab88",
+  "token": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+  "operator": "0xf14db13347abcb3c4c694bafac3c4f0773ef80aa",
+  "tokenName": "USD Coin"
+ },
+ "terms_hash": "0x8329b3864daa9d99fe4cf703f68f498cdd10ff91606ea0af345c01da7d298405",
+ "payment_hash": "0x85c057874ecd6450fe302e2929da42b04008ba2964e76b56cfbebbf8dd17ff24",
+ "funding_digest": "0x5cbe53143974193e1916ddeb162625533e106388376461905369275a5b74189d",
+ "confirmation": {
+  "result": "0x9cf5360bbe06590f0673c6e46d418bfa04ce26ea89e5940c61a9ae4b1ebca0a4",
+  "digest": "0x89af299cb3b1b2bea82410d3d3e197a05ddc49d197e1288c73f45f340268a90b"
+ },
+ "dispute_digest": "0xcca318d932e3ab5bd969888027a3aebdf385294c1da889192ab238fb02b35f82"
+}

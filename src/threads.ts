@@ -41,6 +41,9 @@ export interface IdentityRecord {
   employer_wallet: boolean;
   identity_card_sig: string;
   provenance: string;
+  display_name?: string | null;
+  standing?: string;
+  ratings?: { as_worker: unknown };
 }
 
 export interface Message {
@@ -236,7 +239,8 @@ export class Threads {
       }
     } else {
       const members = await this.readers(parties);
-      const single = o.task !== undefined; // before an award, each envelope on a job has a key of its own
+      // before an award, each envelope on a job has a key of its own; the award begins the thread both parties share
+      const single = o.task !== undefined && o.kind !== 'award';
       const built = buildKeyPackage(
         {
           ...base,

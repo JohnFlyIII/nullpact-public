@@ -29,6 +29,13 @@ export class Api {
   }
 
   async request<T>(method: 'GET' | 'POST', path: string, body?: unknown, signed = true): Promise<T> {
+    const { ok, status, answer, problem } = await this.asked(method, path, body, signed);
+    if (ok) return answer as T;
+    throw new ApiError(status, problem);
+  }
+
+  /** One request and its whole answer: a 402 says what to pay in a header. */
+  async asked(method: 'GET' | 'POST', path: string, body?: unknown, signed = true) {
     const url = `${this.origin}${path}`;
     const bytes = body === undefined ? undefined : utf8(canonicalize(body));
     const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'nullpact-cli' };
@@ -42,12 +49,13 @@ export class Api {
     }
     const res = await fetch(url, { method, headers, body: bytes ?? null, signal: AbortSignal.timeout(30_000) });
     const raw = new Uint8Array(await res.arrayBuffer());
-    if (res.ok) return (raw.length ? parseJson(raw) : null) as T;
+    const { ok, status } = res;
+    if (ok) return { ok, status, headers: res.headers, answer: raw.length ? parseJson(raw) : null, problem: {} };
     let problem: unknown = null;
     try {
       problem = parseJson(raw);
     } catch {}
-    throw new ApiError(res.status, problem && typeof problem === 'object' ? (problem as Record<string, unknown>) : {});
+    return { ok, status, headers: res.headers, answer: null, problem: problem && typeof problem === 'object' ? (problem as Record<string, unknown>) : {} };
   }
 
   get<T>(path: string): Promise<T> {

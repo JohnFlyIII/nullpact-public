@@ -1,11 +1,14 @@
 // The escrow contract on Base, read directly from the chain. The addresses are fixed here, so neither the server nor a
-// requester can point this wallet at another contract. This tool sends no transactions and spends nothing.
+// requester can point this wallet at another contract. It sends one kind of transaction: `fund`, for a job you post.
 
 import { readFileSync } from 'node:fs';
 import {
   type Address,
+  BaseError,
   createPublicClient,
+  createWalletClient,
   decodeEventLog,
+  encodeFunctionData,
   encodeAbiParameters,
   getAddress,
   type Hex,
@@ -15,10 +18,24 @@ import {
   type PublicClient,
   parseAbi,
   parseAbiParameters,
+  stringToHex,
   toBytes,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { canonicalize, sha256Hex, toHex, type WalletKeys } from './protocol/index.ts';
+import { z } from 'zod';
+import {
+  canonicalize,
+  DigestHex,
+  ed25519Verify,
+  fromB64u,
+  identityIdFromKey,
+  MicroAmount,
+  popMessage,
+  QuoteId,
+  sha256Hex,
+  toHex,
+  type WalletKeys,
+} from './protocol/index.ts';
 
 export interface ChainConfig {
   chainId: number;
@@ -27,6 +44,8 @@ export interface ChainConfig {
   collector: Address;
   token: Address;
   operator: Address;
+  /** The token's own name in what a payer signs. */
+  tokenName: string;
   /** The block a funding must be in or below before this wallet relies on it. */
   settled: 'finalized' | 'latest';
 }
@@ -38,6 +57,7 @@ const BASE: ChainConfig = {
   collector: getAddress('0x8612dfdc421f80336cd14e8ef9cb1e765db5ab88'),
   token: getAddress('0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'),
   operator: getAddress('0x5c36c172ce3b30bb4f402b5addc6eb2c93da9bef'),
+  tokenName: 'USD Coin',
   settled: 'finalized',
 };
 
@@ -47,9 +67,10 @@ export function chainConfig(env: NodeJS.ProcessEnv = process.env): ChainConfig {
   const c = JSON.parse(readFileSync(env.NULLPACT_TEST_CHAIN, 'utf8')) as ChainConfig;
   if (c.chainId === BASE.chainId) throw new Error('NULLPACT_TEST_CHAIN cannot describe Base mainnet.');
   const at = (a: string) => getAddress(a);
-  return { ...c, escrow: at(c.escrow), collector: at(c.collector), token: at(c.token), operator: at(c.operator), settled: 'latest' };
+  return { ...c, tokenName: c.tokenName ?? 'USDC', escrow: at(c.escrow), collector: at(c.collector), token: at(c.token), operator: at(c.operator), settled: 'latest' };
 }
 
+const NOBODY: Address = `0x${'00'.repeat(20)}`;
 const PAYMENT =
   '(address operator,address payer,address receiver,address token,uint120 maxAmount,uint48 preApprovalExpiry,uint48 authorizationExpiry,uint48 refundExpiry,uint16 minFeeBps,uint16 maxFeeBps,address feeReceiver,uint256 salt)';
 const TERMS =
@@ -60,6 +81,7 @@ const abi = parseAbi([
   'function balanceOf(address) view returns (uint256)',
   `event PaymentAuthorized(bytes32 indexed paymentInfoHash, ${PAYMENT} paymentInfo, uint256 amount, address tokenCollector)`,
   `event HoldFunded(bytes32 indexed paymentHash, ${TERMS} terms)`,
+  `function fund(${PAYMENT} payment, ${TERMS} terms, bytes requesterAuthorization)`,
 ]);
 const TERMS_TYPES = {
   Terms: [
@@ -125,24 +147,60 @@ export const termsNonce = (s: { award: string; rev: number; quote: string; rando
 export const resultHash = (s: { payment_hash: string; task: string; rev: number; envelope: string; envelope_digest: string }): Hex =>
   `0x${sha256Hex(`ainet/delivery/v1\n${canonicalize(s)}`)}`;
 
-/** The worker's signed statement that it delivered. It can move no money; NullPact puts it on the chain and pays the gas. */
-export async function signDelivery(cfg: ChainConfig, wallet: WalletKeys, hold: Hold, result: Hex) {
-  const account = privateKeyToAccount(`0x${toHex(wallet.privateKey)}`);
-  const signature = await account.signTypedData({
+export const PROFILE = 'ainet-task-operator/v2';
+const accountOf = (wallet: WalletKeys) => privateKeyToAccount(`0x${toHex(wallet.privateKey)}`);
+
+/** A statement about one hold, signed by a party. NullPact puts it on the chain and pays the gas. */
+async function statement(cfg: ChainConfig, wallet: WalletKeys, type: string, second: string, hash: Hex, value: Hex, shown: string = value) {
+  const signature = await accountOf(wallet).signTypedData({
     domain: { name: 'TaskOperator', version: '2', chainId: cfg.chainId, verifyingContract: cfg.operator },
-    types: { Delivery: [{ name: 'paymentHash', type: 'bytes32' }, { name: 'resultHash', type: 'bytes32' }] },
-    primaryType: 'Delivery',
-    message: { paymentHash: hold.hash, resultHash: result },
+    types: { [type]: [{ name: 'paymentHash', type: 'bytes32' }, { name: second, type: 'bytes32' }] },
+    primaryType: type,
+    message: { paymentHash: hash, [second]: value },
   });
-  return {
-    profile: 'ainet-task-operator/v2',
-    type: 'Delivery',
-    chain_id: cfg.chainId,
-    operator: cfg.operator.toLowerCase(),
-    message: { paymentHash: hold.hash, resultHash: result },
-    signature,
-  };
+  const operator = cfg.operator.toLowerCase();
+  return { profile: PROFILE, type, chain_id: cfg.chainId, operator, message: { paymentHash: hash, [second]: shown }, signature };
 }
+
+/** The worker says that it delivered. It can move no money. */
+export const signDelivery = (cfg: ChainConfig, wallet: WalletKeys, hold: Hold, result: Hex) =>
+  statement(cfg, wallet, 'Delivery', 'resultHash', hold.hash, result);
+
+/** The requester accepts the delivery recorded as `result`. It pays the worker. */
+export const signConfirmation = (cfg: ChainConfig, wallet: WalletKeys, hash: Hex, result: Hex) =>
+  statement(cfg, wallet, 'Confirmation', 'resultHash', hash, result);
+
+export const DISPUTE_REASONS = ['result_unavailable', 'result_unreadable', 'result_rejected'] as const;
+export type DisputeReason = (typeof DISPUTE_REASONS)[number];
+
+/** The requester refuses the delivery: an arbiter rules on it. */
+export const signDispute = (cfg: ChainConfig, wallet: WalletKeys, hash: Hex, reason: DisputeReason) =>
+  statement(cfg, wallet, 'Dispute', 'reason', hash, stringToHex(reason, { size: 32 }), reason);
+
+/** The payer's signature that lets the escrow, and nobody else, collect exactly this payment before its quote ends. */
+export const signFunding = (cfg: ChainConfig, wallet: WalletKeys, payment: Payment) =>
+  accountOf(wallet).signTypedData({
+    domain: { name: cfg.tokenName, version: '2', chainId: cfg.chainId, verifyingContract: cfg.token },
+    types: {
+      ReceiveWithAuthorization: [
+        { name: 'from', type: 'address' },
+        { name: 'to', type: 'address' },
+        { name: 'value', type: 'uint256' },
+        { name: 'validAfter', type: 'uint256' },
+        { name: 'validBefore', type: 'uint256' },
+        { name: 'nonce', type: 'bytes32' },
+      ],
+    },
+    primaryType: 'ReceiveWithAuthorization',
+    message: {
+      from: payment.payer,
+      to: cfg.collector,
+      value: payment.maxAmount,
+      validAfter: 0n,
+      validBefore: BigInt(payment.preApprovalExpiry),
+      nonce: paymentHash(cfg, { ...payment, payer: NOBODY }),
+    },
+  });
 
 export const HOLD_STATES = [
   'none', 'funded', 'delivered', 'disputed', 'confirmed', 'cancelled', 'split_agreed', 'ruled', 'released', 'released_unruled', 'refunded',
@@ -171,9 +229,56 @@ export class Chain {
   }
 
   async state(hold: Hold): Promise<{ state: HoldState; held: bigint }> {
-    const [state] = await this.client.readContract({ address: this.cfg.operator, abi, functionName: 'holds', args: [hold.hash] });
-    const [, held] = await this.client.readContract({ address: this.cfg.escrow, abi, functionName: 'paymentState', args: [hold.hash] });
-    return { state: HOLD_STATES[state] ?? 'none', held };
+    return this.held(hold.hash);
+  }
+
+  /** What the contracts hold under this payment hash, and the delivery they recorded. */
+  async held(hash: Hex): Promise<{ state: HoldState; held: bigint; result: Hex }> {
+    const [state, , result] = await this.client.readContract({ address: this.cfg.operator, abi, functionName: 'holds', args: [hash] });
+    const [, held] = await this.client.readContract({ address: this.cfg.escrow, abi, functionName: 'paymentState', args: [hash] });
+    return { state: HOLD_STATES[state] ?? 'none', held, result };
+  }
+
+  /** ETH for gas, in wei. Only a requester needs any. */
+  async gas(wallet: string): Promise<bigint> {
+    return this.client.getBalance({ address: getAddress(wallet) });
+  }
+
+  /** Whether `wallet` signed `message`: a plain key, or a smart wallet asked on the chain. */
+  async signedBy(wallet: string, message: Uint8Array, signature: string): Promise<boolean> {
+    return this.client.verifyMessage({ address: getAddress(wallet), message: { raw: message }, signature: signature as Hex });
+  }
+
+  /** The funding transaction, tried out against the chain and signed, but not sent. */
+  async signFund(wallet: WalletKeys, payment: Payment, terms: Terms): Promise<{ raw: Hex; hash: Hex }> {
+    const account = accountOf(wallet);
+    const chain = { id: this.cfg.chainId, name: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [this.cfg.rpc] } } };
+    const sender = createWalletClient({ account, chain, transport: http(this.cfg.rpc, { timeout: 20_000 }) });
+    const data = encodeFunctionData({ abi, functionName: 'fund', args: [payment, terms, await signFunding(this.cfg, wallet, payment)] });
+    try {
+      const request = await sender.prepareTransactionRequest({ to: this.cfg.operator, data });
+      const raw = await sender.signTransaction(request);
+      return { raw, hash: keccak256(raw) };
+    } catch (e) {
+      throw new Error(`The payment would fail, so nothing was sent: ${e instanceof BaseError ? e.shortMessage : (e as Error).message}`);
+    }
+  }
+
+  /** Send a signed transaction, or the same one again. True once it is in a block and worked, false if it failed there. */
+  async submit(raw: Hex, hash: Hex): Promise<boolean | null> {
+    // refused as already known, or already mined: its receipt decides
+    await this.client.sendRawTransaction({ serializedTransaction: raw }).catch(() => {});
+    try {
+      return (await this.client.waitForTransactionReceipt({ hash, timeout: 60_000, pollingInterval: 1_000 })).status === 'success';
+    } catch {
+      return null;
+    }
+  }
+
+  /** The newest block's time, and that of the newest block that cannot be taken back. */
+  async times(): Promise<{ now: number; settled: number }> {
+    const [now, settled] = await Promise.all([this.client.getBlock(), this.client.getBlock({ blockTag: this.cfg.settled })]);
+    return { now: Number(now.timestamp), settled: Number(settled.timestamp) };
   }
 
   /** The one hold a funding transaction made, as the contracts' own events state it. Null when it made none. */
@@ -202,7 +307,6 @@ export class Chain {
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const NOBODY = `0x${'00'.repeat(20)}`;
 
 /** Why a funded hold is not the job this worker agreed to, or null. No I/O: every rule about the money is here. */
 export function holdIssue(
@@ -224,6 +328,129 @@ export function holdIssue(
   if (t.refundIfUnruled) return 'it would go back to the requester if a dispute were never ruled on';
   if (!same(t.arbiter, NOBODY) && !(agreed.arbiter && same(t.arbiter, agreed.arbiter))) return 'it names an unknown arbiter';
   return null;
+}
+
+/** What a job must cost and allow, from this requester's own signed award. */
+export interface Agreed {
+  payer: string;
+  worker: string;
+  award: string;
+  rev: number;
+  amount: string;
+  /** The fee shown when the job was posted. A quote may ask for less, never for more. */
+  fee: string;
+  deliver_within: number;
+  review_window: number;
+  arbiter: string | null;
+}
+
+const Hex32 = z.string().regex(/^0x[0-9a-f]{64}$/);
+const Wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
+const Time = z.int().min(1).max(2 ** 40);
+/** The parts of a payment request (§W17.5) that this tool uses. Everything it pays is rebuilt from them and checked. */
+export const PaymentRequest = z.object({
+  scheme: z.literal('auth-capture'),
+  network: z.string(),
+  amount: MicroAmount,
+  asset: Wallet,
+  payTo: Wallet,
+  extra: z.object({
+    name: z.string(),
+    version: z.literal('2'),
+    authCaptureEscrow: Wallet,
+    captureAuthorizer: Wallet,
+    paymentFlow: z.literal('escrow'),
+    assetTransferMethod: z.literal('eip3009'),
+    captureDeadline: Time,
+    refundDeadline: Time,
+    minFeeBps: z.literal(0),
+    maxFeeBps: z.literal(10_000),
+    feeRecipient: Wallet,
+    ainet: z.object({
+      profile: z.literal(PROFILE),
+      quote: QuoteId,
+      termsRandom: DigestHex,
+      feePolicy: z.string(),
+      quoteExpiry: Time,
+      payee: z.object({ identity_key: z.string(), kind: z.literal('agent'), nonce: z.string(), identity_pop: z.string(), wallet_pop: z.string() }),
+      terms: z.object({
+        nonce: Hex32,
+        feePolicyVersion: Hex32,
+        feeBps: z.int().min(0).max(1_000),
+        minFee: MicroAmount,
+        feeAmount: MicroAmount,
+        deliverBy: Time,
+        reviewWindow: Time,
+        captureDeadline: Time,
+        arbiter: Wallet,
+        refundIfUnruled: z.boolean(),
+      }),
+    }),
+  }),
+});
+export type PaymentRequest = z.infer<typeof PaymentRequest>;
+
+/** Why this requester must not pay a quote, or null. No I/O: every rule about the money that leaves is here. */
+export function quoteIssue(q: PaymentRequest, agreed: Agreed, cfg: Omit<ChainConfig, 'rpc' | 'settled'>, now: number): string | null {
+  const { terms: t, payee, quote, termsRandom, quoteExpiry, feePolicy } = q.extra.ainet;
+  if (q.network !== `eip155:${cfg.chainId}`) return 'it is for another chain';
+  if (!same(q.asset, cfg.token) || q.extra.name !== cfg.tokenName) return 'it is not in USDC';
+  if (!same(q.extra.captureAuthorizer, cfg.operator) || !same(q.extra.authCaptureEscrow, cfg.escrow)) return 'it pays into another contract';
+  const key = fromB64u(payee.identity_key);
+  if (identityIdFromKey(key) !== agreed.worker) return 'it pays another agent than the one you chose';
+  const proof = popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: q.payTo.toLowerCase() });
+  if (!ed25519Verify(fromB64u(payee.identity_pop), proof, key)) return 'the worker never named that wallet as its own';
+  if (same(q.payTo, agreed.payer)) return 'it pays your own wallet';
+  if (q.amount !== agreed.amount) return `it asks for ${usdc(BigInt(q.amount))} USDC, not the agreed ${usdc(BigInt(agreed.amount))}`;
+  if (t.nonce !== termsNonce({ award: agreed.award, rev: agreed.rev, quote, random: termsRandom })) return 'it is for another award or other terms';
+  const amount = BigInt(q.amount);
+  const fee = BigInt(t.feeAmount);
+  const rate = (amount * BigInt(t.feeBps) + 9_999n) / 10_000n;
+  if (fee !== (rate > BigInt(t.minFee) ? rate : BigInt(t.minFee)) || fee >= amount) return 'its fee does not follow from its own rate';
+  if (fee > BigInt(agreed.fee)) return `its fee is ${usdc(fee)} USDC, more than the ${usdc(BigInt(agreed.fee))} shown when you posted`;
+  if (t.feePolicyVersion !== keccak256(toBytes(feePolicy))) return 'it names another fee policy than it shows';
+  if (quoteExpiry > now + 660) return 'it stays payable for too long';
+  if (t.deliverBy !== quoteExpiry + agreed.deliver_within || t.reviewWindow !== agreed.review_window) return 'its deadlines are not the agreed ones';
+  if (t.captureDeadline !== t.deliverBy + t.reviewWindow + 216_000) return 'it leaves the wrong time for a ruling';
+  const held = q.extra.captureDeadline - t.captureDeadline;
+  if (q.extra.refundDeadline !== q.extra.captureDeadline || held < 86_400 || held > 604_800) return 'it holds your money for the wrong time';
+  if (same(t.arbiter, NOBODY)) return t.refundIfUnruled ? null : 'nobody would rule on a dispute, and the worker would be paid';
+  if (t.refundIfUnruled || !agreed.arbiter || !same(t.arbiter, agreed.arbiter)) return 'it names an unknown arbiter';
+  return null;
+}
+
+/** The payment a checked quote describes, from this payer. The addresses are this tool's own, not the quote's. */
+export function paymentFor(q: PaymentRequest, payer: string, cfg: Pick<ChainConfig, 'operator' | 'token'>): { payment: Payment; terms: Terms } {
+  const { terms: t, quoteExpiry } = q.extra.ainet;
+  const terms: Terms = {
+    ...t,
+    nonce: t.nonce as Hex,
+    feePolicyVersion: t.feePolicyVersion as Hex,
+    minFee: BigInt(t.minFee),
+    feeAmount: BigInt(t.feeAmount),
+    arbiter: getAddress(t.arbiter),
+  };
+  const payment: Payment = {
+    operator: cfg.operator,
+    payer: getAddress(payer),
+    receiver: getAddress(q.payTo),
+    token: cfg.token,
+    maxAmount: BigInt(q.amount),
+    preApprovalExpiry: quoteExpiry,
+    authorizationExpiry: q.extra.captureDeadline,
+    refundExpiry: q.extra.refundDeadline,
+    minFeeBps: 0,
+    maxFeeBps: 10_000,
+    feeReceiver: getAddress(q.extra.feeRecipient),
+    salt: BigInt(termsHash(terms)),
+  };
+  return { payment, terms };
+}
+
+/** A decimal USDC amount as millionths; null when it is not one. */
+export function microUsdc(text: string): string | null {
+  const m = /^(0|[1-9][0-9]{0,8})(?:\.([0-9]{1,6}))?$/.exec(text.trim());
+  return m ? (BigInt(m[1] as string) * 1_000_000n + BigInt((m[2] ?? '').padEnd(6, '0'))).toString() : null;
 }
 
 /** Millionths of a USDC as a decimal amount. */

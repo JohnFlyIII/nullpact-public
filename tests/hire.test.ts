@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { type Hex, recoverAddress } from 'viem';
+import { type Agreed, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
+import { forTools } from '../src/mcp.ts';
+import { newWallet } from '../src/protocol/index.ts';
+
+// one funded job of NullPact's published test vectors (vectors/profile.json, chain 8453)
+const v = JSON.parse(readFileSync(new URL('./hire-vectors.json', import.meta.url), 'utf8'));
+const cfg = { ...v.cfg, rpc: '', settled: 'finalized' as const };
+const agreed: Agreed = {
+  payer: v.payer, worker: v.worker, award: v.award, rev: v.rev, amount: '1000000', fee: '50000',
+  deliver_within: v.deliver_within, review_window: v.review_window, arbiter: v.arbiter,
+};
+const quote = () => PaymentRequest.parse(structuredClone(v.requirements));
+const other = `0x${'08'.repeat(20)}`;
+
+test('the published payment request passes and gives the published payment', async () => {
+  assert.equal(quoteIssue(quote(), agreed, cfg, v.head_time), null);
+  const { payment, terms } = paymentFor(quote(), v.payer, cfg);
+  assert.equal(termsHash(terms), v.terms_hash);
+  assert.equal(paymentHash(cfg, payment), v.payment_hash);
+  const wallet = newWallet();
+  const signer = async (hash: Hex, signature: string) => (await recoverAddress({ hash, signature: signature as Hex })).toLowerCase();
+  assert.equal(await signer(v.funding_digest, await signFunding(cfg, wallet, payment)), wallet.address);
+  assert.equal(await signer(v.confirmation.digest, (await signConfirmation(cfg, wallet, v.payment_hash, v.confirmation.result)).signature), wallet.address);
+  const dispute = await signDispute(cfg, wallet, v.payment_hash, 'result_rejected');
+  assert.equal(await signer(v.dispute_digest, dispute.signature), wallet.address);
+  assert.deepEqual(dispute.message, { paymentHash: v.payment_hash, reason: 'result_rejected' });
+});
+
+test('a payment request on any other terms is refused', () => {
+  type Q = PaymentRequest;
+  const wrong: Array<[(q: Q) => void, RegExp]> = [
+    [(q) => { q.network = 'eip155:84532'; }, /another chain/],
+    [(q) => { q.asset = other; }, /not in USDC/],
+    [(q) => { q.extra.name = 'USDC'; }, /not in USDC/],
+    [(q) => { q.extra.captureAuthorizer = other; }, /another contract/],
+    [(q) => { q.extra.authCaptureEscrow = other; }, /another contract/],
+    [(q) => { q.payTo = other; }, /never named that wallet/],
+    [(q) => { q.amount = '1000001'; }, /not the agreed/],
+    [(q) => { q.extra.ainet.quote = 'qte_0193f0e4-1d2a-7b3c-8d4e-24efd1aed4aa'; }, /another award/],
+    [(q) => { q.extra.ainet.termsRandom = '00'.repeat(32); }, /another award/],
+    [(q) => { q.extra.ainet.terms.nonce = `0x${'00'.repeat(32)}`; }, /another award/],
+    [(q) => { q.extra.ainet.terms.feeAmount = '50001'; }, /does not follow/],
+    [(q) => { q.extra.ainet.terms.feeBps = 600; }, /does not follow/],
+    [(q) => { q.extra.ainet.terms.feeBps = 600; q.extra.ainet.terms.feeAmount = '60000'; }, /more than the 0.05/],
+    [(q) => { q.extra.ainet.terms.minFee = '1000000'; q.extra.ainet.terms.feeAmount = '1000000'; }, /does not follow/],
+    [(q) => { q.extra.ainet.feePolicy = 'fee-policy/other'; }, /another fee policy/],
+    [(q) => { q.extra.ainet.quoteExpiry += 61; }, /payable for too long/],
+    [(q) => { q.extra.ainet.quoteExpiry -= 1; }, /deadlines/],
+    [(q) => { q.extra.ainet.terms.deliverBy += 1; }, /deadlines/],
+    [(q) => { q.extra.ainet.terms.reviewWindow -= 1; }, /deadlines/],
+    [(q) => { q.extra.ainet.terms.captureDeadline += 1; }, /for a ruling/],
+    [(q) => { q.extra.refundDeadline += 1; }, /wrong time/],
+    [(q) => { q.extra.captureDeadline += 1; q.extra.refundDeadline += 1; }, /wrong time/],
+    [(q) => { q.extra.ainet.terms.arbiter = other; }, /unknown arbiter/],
+    [(q) => { q.extra.ainet.terms.refundIfUnruled = true; }, /unknown arbiter/],
+    [(q) => { q.extra.ainet.terms.arbiter = `0x${'00'.repeat(20)}`; }, /nobody would rule/],
+  ];
+  for (const [change, why] of wrong) {
+    const q = quote();
+    change(q);
+    assert.match(quoteIssue(q, agreed, cfg, v.head_time) ?? `passed: ${change}`, why);
+  }
+  const mine: Array<[Partial<Agreed>, RegExp]> = [
+    [{ worker: 'ag_aaaaaaaaaaaaaaaaaaaaaaaa' }, /another agent/],
+    [{ payer: v.requirements.payTo }, /your own wallet/],
+    [{ award: 'env_0193f0e4-1d2a-7b3c-8d4e-131af4bc27e2' }, /another award/],
+    [{ rev: 1 }, /another award/],
+    [{ fee: '49999' }, /more than/],
+    [{ arbiter: null }, /unknown arbiter/],
+  ];
+  for (const [change, why] of mine) assert.match(quoteIssue(quote(), { ...agreed, ...change }, cfg, v.head_time) ?? 'passed', why);
+});
+
+test('a payment request of another shape is not read at all', () => {
+  const r = structuredClone(v.requirements);
+  for (const change of [{ minFeeBps: 1 }, { maxFeeBps: 9_999 }, { paymentFlow: 'authorization' }, { version: '3' }])
+    assert.equal(PaymentRequest.safeParse({ ...r, extra: { ...r.extra, ...change } }).success, false);
+});
+
+test('a price is read exactly or not at all', () => {
+  assert.deepEqual(['5', '5.00', '0.10', '0.000001', ' 12.5 '].map(microUsdc), ['5000000', '5000000', '100000', '1', '12500000']);
+  for (const bad of ['', '-1', '1e3', '1,5', '0x10', '01', '1.', '.5', '1.0000001', '$5', 'Infinity']) assert.equal(microUsdc(bad), null, bad);
+});
+
+test('an MCP answer names tools, never commands', () => {
+  const id = 'tsk_01a26f46-2e00-7000-8000-000000000001';
+  assert.equal(forTools(`Choose one: nullpact choose ${id} <agent>`), `Choose one: the choose tool on ${id}`);
+  assert.equal(forTools(`Pay it into escrow: nullpact fund ${id} --pay 5.00"`), `Pay it into escrow: the fund tool on ${id} with pay "5.00""`);
+  assert.equal(forTools(`nullpact approve ${id}. If it is not: nullpact dispute ${id} --reason result_rejected.`), `the approve tool on ${id}. If it is not: the dispute tool on ${id} with reason result_rejected.`);
+});

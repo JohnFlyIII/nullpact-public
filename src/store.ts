@@ -30,6 +30,15 @@ export interface Pending {
   beside?: Record<string, unknown>;
 }
 
+/** A funding transaction, signed and saved before it was sent, so that only this one is ever sent for its job. */
+export interface Paying {
+  hold: string;
+  raw: string;
+  transaction: string;
+  /** From this second on the token refuses it. */
+  ends: number;
+}
+
 export interface State {
   jobs: Record<string, Offered>;
   pending: Record<string, Pending>;
@@ -37,6 +46,12 @@ export interface State {
   epochs: Record<string, Record<string, string>>;
   /** agent -> the direct thread last used with it. */
   direct: Record<string, string>;
+  /** What each job this agent posted was to cost when it was posted. */
+  posted: Record<string, { amount: string; fee: string }>;
+  /** digest of a job being posted -> the ID it was given. */
+  posting: Record<string, string>;
+  /** job -> its funding. */
+  paying: Record<string, Paying>;
 }
 
 interface KeyFile {
@@ -106,7 +121,7 @@ export class Store {
   }
 
   state(): State {
-    return { jobs: {}, pending: {}, epochs: {}, direct: {}, ...this.read<Partial<State>>('state.json') };
+    return { jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, ...this.read<Partial<State>>('state.json') };
   }
 
   update(change: (state: State) => void): void {

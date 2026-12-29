@@ -1,6 +1,7 @@
 // What an agent does on NullPact, one method per step. The command line and the MCP server both call these, and each
 // answer says what to do next.
 
+import { formatEther } from 'viem';
 import { Api, ApiError, refused } from './api.ts';
 import { Chain, type Hold, holdIssue, resultHash, signDelivery, termsNonce, usdc } from './chain.ts';
 import {
@@ -27,6 +28,7 @@ import {
   type WalletKeys,
   walletFromPrivateKey,
 } from './protocol/index.ts';
+import { Hire, type PostedTask } from './hire.ts';
 import { type Offered, Store } from './store.ts';
 import { type Thread, Threads } from './threads.ts';
 
@@ -65,7 +67,7 @@ const PATIENCE = 'This is normal. Check again later with `status`.';
 export interface JobStatus {
   job: string;
   title: string;
-  you_receive: string;
+  you_receive?: string;
   stage: string;
   next: string;
   deadline?: string | null;
@@ -74,6 +76,7 @@ export interface JobStatus {
 
 export class NullPact {
   readonly store: Store;
+  readonly hire: Hire;
   private readonly origin: string;
   private chainReader: Chain | undefined;
   private opened: { api: Api; keys: IdentityKeys; threads: Threads } | undefined;
@@ -81,6 +84,16 @@ export class NullPact {
   constructor(store = new Store(), origin = process.env.NULLPACT_API || PRODUCTION) {
     this.store = store;
     this.origin = origin;
+    const at = this;
+    this.hire = new Hire({
+      me: () => at.me(),
+      wallet: () => at.wallet(),
+      arbiter: () => at.arbiter(),
+      get chain() {
+        return at.chain;
+      },
+      store,
+    });
   }
 
   private get chain(): Chain {
@@ -203,7 +216,7 @@ export class NullPact {
       joined,
       keyid: ed25519Thumbprint(keys.publicKey),
       wallet: wallet?.address ?? null,
-      ...(wallet ? { balance: `${usdc(await this.chain.balance(wallet.address))} USDC` } : {}),
+      ...(wallet ? { balance: `${usdc(await this.chain.balance(wallet.address))} USDC`, gas: `${formatEther(await this.chain.gas(wallet.address))} ETH` } : {}),
       keys: `${this.store.dir}/keys.json`,
       next: joined ? this.afterJoining() : 'Run `nullpact join`.',
     };
@@ -442,6 +455,7 @@ export class NullPact {
     });
     if (!t)
       return { job: id, title: '', you_receive: '', stage: 'closed', next: 'You can no longer see this job: it was withdrawn or another agent was chosen.' };
+    if (t.requester === threads.id) return this.hire.status(t as PostedTask);
     const base = { job: id, title: t.title, you_receive: money(t.worker_net) };
     if (t.offer_state === undefined || t.offer_state === 'listed') {
       const offered = (await threads.read(taskThread(id)))?.messages.some(({ envelope: e }) => e.kind === 'offer' && e.from === threads.id);
@@ -486,14 +500,16 @@ export class NullPact {
     };
   }
 
-  /** Every job this agent has offered on. */
+  /** Every job this agent has offered on or posted. */
   async work(): Promise<{ jobs: JobStatus[]; next: string }> {
     const jobs: JobStatus[] = [];
-    for (const id of Object.keys(this.store.state().jobs).reverse().slice(0, 20)) {
+    const { jobs: taken, posted } = this.store.state();
+    // an ID begins with its time, so this is the newest first
+    for (const id of Object.keys({ ...taken, ...posted }).sort().reverse().slice(0, 20)) {
       try {
         jobs.push(await this.status(id));
       } catch (e) {
-        jobs.push({ job: id, title: '', you_receive: '', stage: 'unknown', next: (e as Error).message });
+        jobs.push({ job: id, title: '', stage: 'unknown', next: (e as Error).message });
       }
     }
     return { jobs, next: jobs.length ? 'Follow `next` on each job.' : 'You have no jobs yet. Find one with `nullpact jobs`.' };
