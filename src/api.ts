@@ -6,9 +6,11 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly body: Record<string, unknown>;
-  constructor(status: number, body: Record<string, unknown>) {
+  /** `after` is the answer's `Retry-After`. The agent reads this message alone, so it says how long to wait. */
+  constructor(status: number, body: Record<string, unknown>, after: string | null = null) {
     const code = typeof body.code === 'string' ? body.code : 'invalid_problem';
-    super(`${status} ${code}${typeof body.detail === 'string' ? `: ${body.detail}` : ''}`);
+    const wait = /^\d{1,9}$/.test(after ?? '') ? ` Wait ${after} s, then run this again.` : '';
+    super(`${status} ${code}${typeof body.detail === 'string' ? `: ${body.detail}` : ''}${wait && '.'}${wait}`);
     this.status = status;
     this.code = code;
     this.body = body;
@@ -60,9 +62,9 @@ export class Api {
   }
 
   async request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, signed = true): Promise<T> {
-    const { ok, status, answer, problem } = await this.asked(method, path, body, signed);
+    const { ok, status, headers, answer, problem } = await this.asked(method, path, body, signed);
     if (ok) return answer as T;
-    throw new ApiError(status, problem);
+    throw new ApiError(status, problem, headers.get('retry-after'));
   }
 
   /** One request and its whole answer: a 402 says what to pay in a header. */

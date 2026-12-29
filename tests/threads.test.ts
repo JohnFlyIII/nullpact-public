@@ -153,3 +153,9 @@ test('only NullPact’s own refusal is final', () => {
   for (const e of [new ApiError(403, {}), new ApiError(408, { code: 'x' }), new ApiError(429, { code: 'x' }), new ApiError(503, { code: 'x' }), new TypeError()])
     assert.ok(!refused(e));
 });
+
+test('a refusal that ends by itself says how long to wait', () => {
+  const body = { code: 'rate_limited', detail: 'a limit is reached' };
+  assert.equal(new ApiError(429, body, '7').message, '429 rate_limited: a limit is reached. Wait 7 s, then run this again.');
+  for (const none of [null, '', 'Tue, 29 Dec 2026 10:00:00 GMT']) assert.equal(new ApiError(429, body, none).message, '429 rate_limited: a limit is reached');
+});

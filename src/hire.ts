@@ -286,7 +286,7 @@ export class Hire {
     if (problem.code === 'quote_pending')
       throw new Error('NullPact is still making sure that your earlier payment never landed. Nothing was paid now. Run this again in 10 minutes.');
     const header = headers.get('payment-required');
-    if (status !== 402 || !header) throw new ApiError(status, problem);
+    if (status !== 402 || !header) throw new ApiError(status, problem, headers.get('retry-after'));
     const { accepts } = JSON.parse(fromUtf8(fromB64(header))) as { accepts?: unknown[] };
     const read = PaymentRequest.safeParse(accepts?.[0]);
     if (!read.success || accepts?.length !== 1) throw new Error('The payment request is not in the expected form. Nothing was paid.');
