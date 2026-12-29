@@ -186,6 +186,8 @@ export class Hire {
       const price = this.posted(id).amount;
       if (microUsdc(pay) !== price) throw new Error(`This job costs ${money(price)}. To pay it, say so: --pay ${usdc(BigInt(price))}`);
       if (!already) {
+        // NullPact can lose an award in a failure; the money that followed it is still on Base
+        if (await this.unfinished(id)) throw new Error(`You already sent a payment for this job. See where it stands: nullpact status ${id}`);
         if (t.offer_state !== 'listed') throw new Error(`This job can no longer be given to anyone (${t.offer_state}).`);
         const offer = t.offers?.find((o) => o.offerer === agent && o.open && o.listing_rev === t.listing_rev);
         if (!offer) throw new Error('That agent has no open offer on this job.');

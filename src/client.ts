@@ -72,6 +72,8 @@ const money = (micro: string) => `${usdc(BigInt(micro))} USDC`;
 const PAID = new Set(['confirmed', 'released', 'released_unruled', 'released_default']);
 /** Stages in which something this agent signed, or its payment, may still be on its way to Base. */
 const UNSETTLED = new Set(['delivered', 'funded', 'in_review', 'to_review', 'disputed']);
+/** Stages in which NullPact shows no payment. After a failure it can lack one that was made. */
+const UNPAID = new Set(['closed', 'listed', 'chosen', 'paying', 'withdrawn', 'lapsed']);
 const JOBS = z.object({ items: z.array(z.object({ kind: z.string(), statement: z.unknown() })) });
 const RULING = z.object({
   type: z.literal('Ruling'),
@@ -608,7 +610,7 @@ export class NullPact {
   /** Where one job stands and what this agent should do about it. */
   async status(id: string): Promise<JobStatus> {
     const at = await this.stands(id);
-    if (at.stage === 'closed' || at.stage === 'paying') return { ...at, ...(await this.unseen(id)) };
+    if (UNPAID.has(at.stage)) return { ...at, ...(await this.unseen(id)) };
     if (!UNSETTLED.has(at.stage)) return at;
     const left = await this.outstanding(id).catch((e) => {
       if (offline(e)) return null; // the next look asks Base again
