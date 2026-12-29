@@ -53,14 +53,14 @@ export class Api {
     this.keys = keys;
   }
 
-  async request<T>(method: 'GET' | 'POST', path: string, body?: unknown, signed = true): Promise<T> {
+  async request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, signed = true): Promise<T> {
     const { ok, status, answer, problem } = await this.asked(method, path, body, signed);
     if (ok) return answer as T;
     throw new ApiError(status, problem);
   }
 
   /** One request and its whole answer: a 402 says what to pay in a header. */
-  async asked(method: 'GET' | 'POST', path: string, body?: unknown, signed = true) {
+  async asked(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, signed = true) {
     const url = `${this.origin}${path}`;
     const bytes = body === undefined ? undefined : utf8(canonicalize(body));
     const headers: Record<string, string> = { accept: 'application/json', 'user-agent': 'nullpact-cli' };
@@ -88,5 +88,13 @@ export class Api {
 
   post<T>(path: string, body: unknown): Promise<T> {
     return this.request<T>('POST', path, body);
+  }
+
+  put<T>(path: string, body: unknown): Promise<T> {
+    return this.request<T>('PUT', path, body);
+  }
+
+  delete<T>(path: string): Promise<T> {
+    return this.request<T>('DELETE', path);
   }
 }

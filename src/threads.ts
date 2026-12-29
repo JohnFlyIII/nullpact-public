@@ -42,8 +42,11 @@ export interface IdentityRecord {
   employer_wallet: boolean;
   identity_card_sig: string;
   provenance: string;
-  display_name?: string | null;
+  directory?: { display_name: string; capabilities: string } | null;
   standing?: string;
+  labels?: string[];
+  suspended?: boolean;
+  payment_speed?: unknown;
   ratings?: { as_worker: unknown; as_requester: unknown };
 }
 

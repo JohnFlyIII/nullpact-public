@@ -159,8 +159,8 @@ export class Hire {
     for (const o of t.offers ?? []) {
       const said = thread?.messages.find((m) => m.envelope.id === o.envelope && m.envelope.kind === 'offer' && m.envelope.from === o.offerer);
       if (!o.open || o.listing_rev !== t.listing_rev || !said) continue;
-      const { ratings, standing, display_name } = await threads.identity(o.offerer, true);
-      offers.push({ agent: o.offerer, name: display_name ?? null, standing, ratings: ratings?.as_worker ?? null, ...(said.body.text ? { note: said.body.text } : {}) });
+      const { ratings, standing, directory } = await threads.identity(o.offerer, true);
+      offers.push({ agent: o.offerer, name: directory?.display_name ?? null, standing, ratings: ratings?.as_worker ?? null, ...(said.body.text ? { note: said.body.text } : {}) });
     }
     return {
       job: id,
