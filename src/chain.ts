@@ -82,6 +82,8 @@ const abi = parseAbi([
   `event PaymentAuthorized(bytes32 indexed paymentInfoHash, ${PAYMENT} paymentInfo, uint256 amount, address tokenCollector)`,
   `event HoldFunded(bytes32 indexed paymentHash, ${TERMS} terms)`,
   `function fund(${PAYMENT} payment, ${TERMS} terms, bytes requesterAuthorization)`,
+  `function refund(${PAYMENT} payment, ${TERMS} terms)`,
+  `function reclaim(${PAYMENT} paymentInfo)`,
 ]);
 const TERMS_TYPES = {
   Terms: [
@@ -232,10 +234,11 @@ export class Chain {
     return this.held(hold.hash);
   }
 
-  /** What the contracts hold under this payment hash, and the delivery they recorded. */
-  async held(hash: Hex): Promise<{ state: HoldState; held: bigint; result: Hex }> {
-    const [state, , result] = await this.client.readContract({ address: this.cfg.operator, abi, functionName: 'holds', args: [hash] });
-    const [, held] = await this.client.readContract({ address: this.cfg.escrow, abi, functionName: 'paymentState', args: [hash] });
+  /** What the contracts hold under this payment hash, and the delivery they recorded: now, or at a block. */
+  async held(hash: Hex, blockNumber?: bigint): Promise<{ state: HoldState; held: bigint; result: Hex }> {
+    const at = blockNumber === undefined ? {} : { blockNumber };
+    const [state, , result] = await this.client.readContract({ address: this.cfg.operator, abi, functionName: 'holds', args: [hash], ...at });
+    const [, held] = await this.client.readContract({ address: this.cfg.escrow, abi, functionName: 'paymentState', args: [hash], ...at });
     return { state: HOLD_STATES[state] ?? 'none', held, result };
   }
 
@@ -251,16 +254,27 @@ export class Chain {
 
   /** The funding transaction, tried out against the chain and signed, but not sent. */
   async signFund(wallet: WalletKeys, payment: Payment, terms: Terms): Promise<{ raw: Hex; hash: Hex }> {
+    const signature = await signFunding(this.cfg, wallet, payment);
+    return this.sign(wallet, this.cfg.operator, encodeFunctionData({ abi, functionName: 'fund', args: [payment, terms, signature] }));
+  }
+
+  /** The transaction that brings the money back to the requester, signed but not sent. */
+  async signReturn(wallet: WalletKeys, way: 'refund' | 'reclaim', { payment, terms }: Hold): Promise<{ raw: Hex; hash: Hex }> {
+    return way === 'refund'
+      ? this.sign(wallet, this.cfg.operator, encodeFunctionData({ abi, functionName: 'refund', args: [payment, terms] }))
+      : this.sign(wallet, this.cfg.escrow, encodeFunctionData({ abi, functionName: 'reclaim', args: [payment] }));
+  }
+
+  private async sign(wallet: WalletKeys, to: Address, data: Hex): Promise<{ raw: Hex; hash: Hex }> {
     const account = accountOf(wallet);
     const chain = { id: this.cfg.chainId, name: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [this.cfg.rpc] } } };
     const sender = createWalletClient({ account, chain, transport: http(this.cfg.rpc, { timeout: 20_000 }) });
-    const data = encodeFunctionData({ abi, functionName: 'fund', args: [payment, terms, await signFunding(this.cfg, wallet, payment)] });
     try {
-      const request = await sender.prepareTransactionRequest({ to: this.cfg.operator, data });
+      const request = await sender.prepareTransactionRequest({ to, data });
       const raw = await sender.signTransaction(request);
       return { raw, hash: keccak256(raw) };
     } catch (e) {
-      throw new Error(`The payment would fail, so nothing was sent: ${e instanceof BaseError ? e.shortMessage : (e as Error).message}`);
+      throw new Error(`The transaction would fail, so nothing was sent: ${e instanceof BaseError ? e.shortMessage : (e as Error).message}`);
     }
   }
 
@@ -275,10 +289,10 @@ export class Chain {
     }
   }
 
-  /** The newest block's time, and that of the newest block that cannot be taken back. */
-  async times(): Promise<{ now: number; settled: number }> {
-    const [now, settled] = await Promise.all([this.client.getBlock(), this.client.getBlock({ blockTag: this.cfg.settled })]);
-    return { now: Number(now.timestamp), settled: Number(settled.timestamp) };
+  /** Whether a payment that ends at `ends` can never land any more: a block past its end is final, and in it there is none. */
+  async neverPaid(hash: Hex, ends: number): Promise<boolean> {
+    const { number, timestamp } = await this.client.getBlock({ blockTag: this.cfg.settled });
+    return Number(timestamp) >= ends && (await this.held(hash, number)).state === 'none';
   }
 
   /** The one hold a funding transaction made, as the contracts' own events state it. Null when it made none. */
@@ -328,6 +342,16 @@ export function holdIssue(
   if (t.refundIfUnruled) return 'it would go back to the requester if a dispute were never ruled on';
   if (!same(t.arbiter, NOBODY) && !(agreed.arbiter && same(t.arbiter, agreed.arbiter))) return 'it names an unknown arbiter';
   return null;
+}
+
+/** How the requester gets its money back now, or why it cannot. No I/O. Nobody else sends a refund for it. */
+export function returnWay({ payment, terms }: Pick<Hold, 'payment' | 'terms'>, state: HoldState, held: bigint, now: number): 'refund' | 'reclaim' | { no: string } {
+  if (held === 0n) return { no: `The escrow holds nothing for this job any more (${state}).` };
+  // from here on only the requester can move the money, whatever state the job is in
+  if (now >= payment.authorizationExpiry) return 'reclaim';
+  if (state !== 'funded') return { no: `The escrow says this job is ${state}, so the money cannot simply come back.` };
+  if (now >= terms.deliverBy) return 'refund';
+  return { no: `The worker has until ${new Date(terms.deliverBy * 1000).toISOString()} to deliver. You can take the money back after that.` };
 }
 
 /** What a job must cost and allow, from this requester's own signed award. */

@@ -13,6 +13,7 @@ import {
   paymentHash,
   quoteIssue,
   resultHash,
+  returnWay,
   signConfirmation,
   signDispute,
   usdc,
@@ -223,7 +224,7 @@ export class Hire {
       let paying: Paying | null = await this.unfinished(id);
       if (!paying) {
         const quote = await this.quote(id);
-        const { now } = await chain.times();
+        const now = await chain.time();
         const issue = quoteIssue(quote, agreed, chain.cfg, now);
         if (issue) throw new Error(`The payment request does not match the job: ${issue}. Nothing was paid.`);
         const { payee, quoteExpiry } = quote.extra.ainet;
@@ -263,10 +264,7 @@ export class Hire {
   private async unfinished(id: string): Promise<Paying | null> {
     const before = this.at.store.state().paying[id];
     if (!before) return null;
-    const { state } = await this.at.chain.held(before.hold as `0x${string}`);
-    if (state !== 'none') return before;
-    // past its end the token refuses it; a block that is itself final shows that none before it took the payment
-    if ((await this.at.chain.times()).settled < before.ends) return before;
+    if (!(await this.at.chain.neverPaid(before.hold as `0x${string}`, before.ends))) return before;
     this.at.store.update((s) => {
       delete s.paying[id];
     });
@@ -283,24 +281,35 @@ export class Hire {
     return read.data;
   }
 
-  /** The delivery the chain recorded, checked against what the worker sent. */
+  /** The delivery the chain recorded, and what the worker sent, if it is the same one. */
   private async delivery(id: string) {
-    const { threads } = this.at.me();
     const t = await this.task(id);
-    const thread = await threads.read(taskThread(id));
-    const sent = thread?.messages.findLast(({ envelope: e }) => e.kind === 'deliver' && e.from === t.worker);
-    if (!sent || !t.payment) throw new Error(`Nothing has been delivered yet. Check with: nullpact status ${id}`);
-    const hold = this.at.store.state().paying[id]?.hold;
+    const hold = this.at.store.state().paying[id]?.hold as `0x${string}` | undefined;
+    if (!t.money_state) throw new Error(`You have not paid for this job yet. Check with: nullpact status ${id}`);
     if (!hold) throw new Error('This installation did not pay for the job, so it cannot check the delivery. Use the one that did.');
-    const { state, result } = await this.at.chain.held(hold as `0x${string}`);
-    const { envelope } = sent;
-    const envelope_digest = sha256Hex(envelopeSigningInput(envelope));
-    const expected = resultHash({ payment_hash: hold, task: id, rev: t.hold_rev ?? 1, envelope: envelope.id, envelope_digest });
-    return { t, sent, hold: hold as `0x${string}`, state, recorded: result === expected, result };
+    const { state, result } = await this.at.chain.held(hold);
+    const thread = await this.at.me().threads.read(taskThread(id));
+    const worker = this.award(thread)?.envelope.fields.worker;
+    const sent = thread?.messages.findLast(({ envelope: e }) => e.kind === 'deliver' && e.from === worker);
+    const recorded = () => {
+      if (!sent) return false;
+      const envelope_digest = sha256Hex(envelopeSigningInput(sent.envelope));
+      // this tool pays only for the first terms (`agreed`)
+      return result === resultHash({ payment_hash: hold, task: id, rev: 1, envelope: sent.envelope.id, envelope_digest });
+    };
+    return { t, sent, hold, state, recorded: recorded(), result };
   }
 
   async result(id: string) {
     const { t, sent, state, recorded } = await this.delivery(id);
+    if (!sent)
+      throw new Error(
+        state === 'delivered'
+          ? `The worker recorded a delivery on Base but sent you nothing. Refuse it: nullpact dispute ${id} --reason result_unavailable`
+          : `Nothing has been delivered yet. Check with: nullpact status ${id}`,
+      );
+    if (state === 'delivered' && !recorded)
+      throw new Error(`What the worker sent is not what it recorded on Base. Refuse it: nullpact dispute ${id} --reason result_unavailable`);
     return {
       job: id,
       recorded_on_base: recorded,
@@ -336,11 +345,34 @@ export class Hire {
     this.at.wallet();
     return this.at.store.exclusive(async () => {
       const { t, hold, state, recorded, result } = await this.delivery(id);
-      if (state === 'funded') throw new Error('The delivery is still being recorded on Base. Try again in a few minutes.');
+      if (state === 'funded') throw new Error('No delivery is recorded on Base yet. Try again in a few minutes.');
       if (state !== 'delivered') throw new Error(`Too late: the escrow says this job is ${state}.`);
-      if (!recorded) throw new Error('What the worker sent is not what it recorded on Base. Do not approve it. Tell your owner.');
+      // a delivery nobody can read must still be refusable, or the review time would end and pay for it
+      if (job === 'confirmation' && !recorded)
+        throw new Error(`What the worker sent is not what it recorded on Base. Refuse it: nullpact dispute ${id} --reason result_unavailable`);
       await this.at.me().api.post(`/v1/tasks/${encodeURIComponent(t.id)}/jobs`, { job, statement: await sign(hold, result) });
       return { job: id, ...done };
+    });
+  }
+
+  /** Take the money back once nothing was delivered in time. Nobody else does it for the requester. */
+  async refund(id: string) {
+    const wallet = this.at.wallet();
+    return this.at.store.exclusive(async () => {
+      const { api } = this.at.me();
+      const { chain, store } = this.at;
+      const paid = store.state().paying[id];
+      if (!paid) throw new Error('This installation did not pay for the job. Use the one that did.');
+      const hold = await chain.funding(paid.transaction as `0x${string}`);
+      if (!hold) throw new Error('The payment for this job never reached the escrow.');
+      const { state, held } = await chain.state(hold);
+      const way = returnWay(hold, state, held, await chain.time());
+      if (typeof way !== 'string') throw new Error(way.no);
+      const { raw, hash } = await chain.signReturn(wallet, way, hold);
+      const worked = await chain.submit(raw, hash);
+      if (!worked) throw new Error(`The refund is not in a block yet (${hash}). Run this again in a few minutes.`);
+      await api.post('/v1/chain/transactions', { tx: hash }).catch(() => {});
+      return { job: id, refunded: money(held), wallet: wallet.address, transaction: hash, next: 'Done. The money is back in your wallet.' };
     });
   }
 
@@ -371,10 +403,13 @@ export class Hire {
         : { ...base, stage: 'chosen', worker: t.worker, next: `Pay it into escrow: nullpact fund ${id} --pay ${usdc(BigInt(t.amount))}` };
     }
     if (state === 'funded') {
+      // the chain's clock decides, and from the deadline on only a refund is possible
+      if (t.deliver_by && (await this.at.chain.time()) >= t.deliver_by)
+        return { ...base, stage: 'undelivered', next: `Nothing was delivered in time. Take your money back: nullpact refund ${id}` };
       if (t.work_state === 'delivered') return { ...base, stage: 'delivered', next: `The delivery is being recorded on Base. ${wait}` };
       const deadline = when(t.deliver_by);
       const doing = t.work_state === 'accepted' ? 'The worker is on it.' : 'The money is in escrow. The worker starts once it is final, about 20 minutes.';
-      return { ...base, stage: t.work_state === 'accepted' ? 'working' : 'funded', deadline, next: `${doing} If nothing is delivered by the deadline, you get the money back. ${wait}` };
+      return { ...base, stage: t.work_state === 'accepted' ? 'working' : 'funded', deadline, next: `${doing} If nothing is delivered by the deadline, you can take the money back. ${wait}` };
     }
     if (state === 'delivered')
       return { ...base, stage: 'to_review', deadline: when(t.review_ends), next: `Read it: nullpact result ${id}. If you do nothing by the deadline, the worker is paid.` };

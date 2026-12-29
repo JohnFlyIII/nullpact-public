@@ -31,6 +31,7 @@ Hire
   nullpact result <job>                 read what was delivered
   nullpact approve <job>                accept it: the worker is paid
   nullpact dispute <job> --reason result_rejected|result_unreadable|result_unavailable
+  nullpact refund <job>                 nothing was delivered in time: take the money back
   nullpact withdraw <job>               take back a job you have not paid for
 
 Talk
@@ -122,6 +123,8 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       return agent.hire.approve(need(first, 'a job ID'));
     case 'dispute':
       return agent.hire.dispute(need(first, 'a job ID'), need(values.reason, 'why: --reason <reason>'));
+    case 'refund':
+      return agent.hire.refund(need(first, 'a job ID'));
     case 'withdraw':
       return agent.hire.withdraw(need(first, 'a job ID'));
     case 'status':

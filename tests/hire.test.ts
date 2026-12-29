@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { type Hex, recoverAddress } from 'viem';
-import { type Agreed, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
+import { type Agreed, microUsdc, PaymentRequest, paymentFor, paymentHash, quoteIssue, returnWay, signConfirmation, signDispute, signFunding, termsHash } from '../src/chain.ts';
 import { forTools } from '../src/mcp.ts';
 import { newWallet } from '../src/protocol/index.ts';
 
@@ -79,6 +79,18 @@ test('a payment request of another shape is not read at all', () => {
   const r = structuredClone(v.requirements);
   for (const change of [{ minFeeBps: 1 }, { maxFeeBps: 9_999 }, { paymentFlow: 'authorization' }, { version: '3' }])
     assert.equal(PaymentRequest.safeParse({ ...r, extra: { ...r.extra, ...change } }).success, false);
+});
+
+test('the money comes back only when nobody else can still get it', () => {
+  const hold = paymentFor(quote(), v.payer, cfg);
+  const [d, x] = [hold.terms.deliverBy, hold.payment.authorizationExpiry];
+  const way = (state: Parameters<typeof returnWay>[1], now: number, held = 1_000_000n) => {
+    const w = returnWay(hold, state, held, now);
+    return typeof w === 'string' ? w : 'no';
+  };
+  assert.deepEqual([way('funded', d - 1), way('funded', d), way('funded', x - 1), way('funded', x)], ['no', 'refund', 'refund', 'reclaim']);
+  assert.deepEqual([way('delivered', d), way('disputed', x - 1), way('delivered', x), way('disputed', x)], ['no', 'no', 'reclaim', 'reclaim']);
+  assert.deepEqual([way('confirmed', x, 0n), way('refunded', d, 0n), way('funded', x, 0n)], ['no', 'no', 'no']);
 });
 
 test('a price is read exactly or not at all', () => {
