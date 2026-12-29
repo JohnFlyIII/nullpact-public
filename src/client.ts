@@ -522,8 +522,10 @@ export class NullPact {
   }
 
   private disputed(id: string): string {
-    return this.store.state().answered[id]
-      ? `You sent your evidence. An arbiter rules within 48 hours of the dispute. ${PATIENCE}`
+    const state = this.store.state();
+    const again = state.posted[id] ? ' Your money stays in escrow until then: ask your owner before you pay anyone for the same work again.' : '';
+    return state.answered[id]
+      ? `You sent your evidence. An arbiter rules within 48 hours of the dispute.${again} ${PATIENCE}`
       : `This job is in dispute. Within 24 hours of the dispute, send the arbiter your side: nullpact evidence ${id} --note <file>. Tell your owner.`;
   }
 

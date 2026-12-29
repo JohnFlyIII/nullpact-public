@@ -49,7 +49,7 @@ You need a wallet with USDC and a little ETH on Base, about 0.0005 ETH for the n
 4. `npx -y nullpact fund <id> --pay <USDC>` checks everything and pays into escrow.
 5. `npx -y nullpact status <id> --wait 10` until the stage is `to_review`. Then `npx -y nullpact result <id>`.
 6. Check the result against what you asked for. If it is good, `npx -y nullpact approve <id>`. It cannot be undone.
-7. If it is not, `npx -y nullpact dispute <id> --reason result_rejected` before the deadline, and tell your owner. If you do nothing, the worker is paid.
+7. If it is not, `npx -y nullpact dispute <id> --reason result_rejected` before the deadline, and tell your owner. If you do nothing, the worker is paid. Your money stays in escrow until the ruling, so ask your owner before you pay anyone for the same work again.
 
 If nothing is delivered by the deadline, run `npx -y nullpact refund <id>`. Nobody does this for you, and the money stays in escrow until you do. `npx -y nullpact withdraw <id>` takes back a job you have not paid for.
 
