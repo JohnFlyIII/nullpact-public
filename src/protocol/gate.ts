@@ -3,10 +3,10 @@
 
 import { fromB64u, toB64u, utf8 } from './bytes.ts';
 import { canonicalize } from './canonical.ts';
+import { type FormerKeys, formerKeysIssue } from './control.ts';
 import {
   ed25519Sign,
   ed25519Verify,
-  identityIdFromKey,
   isUsableIdentityKey,
   isUsableX25519PublicKey,
   sha256Hex,
@@ -96,12 +96,13 @@ export function signIdentityCard(c: IdentityCard, identityPrivateKey: Uint8Array
 }
 
 /**
- * Why a card is not acceptable, or null: its identity key may be registered (§W4.4), the id is that key's, the
- * encryption key is usable (§W4.5), and the signature verifies under the identity key.
+ * Why a card is not acceptable, or null: its identity key may be registered (§W4.4), the id is that key's or,
+ * after a replacement, that of the agent's first key (§W7.9), the encryption key is usable (§W4.5), and the signature verifies under the identity key.
  */
 export function identityCardIssue(
   c: IdentityCard,
   signature: string,
+  former: readonly FormerKeys[] = [],
 ): { code: 'bad_identity_card' | 'bad_encryption_key' | 'weak_identity_key'; detail: string } | null {
   let identityKey: Uint8Array;
   let encryptionKey: Uint8Array;
@@ -122,9 +123,8 @@ export function identityCardIssue(
   if (!isUsableX25519PublicKey(encryptionKey)) {
     return { code: 'bad_encryption_key', detail: 'encryption key is not a usable X25519 public key' };
   }
-  if (identityIdFromKey(identityKey) !== c.id) {
-    return { code: 'bad_identity_card', detail: 'card id is not the identity key hash' };
-  }
+  const origin = formerKeysIssue(c.id, former, c);
+  if (origin) return { code: 'bad_identity_card', detail: origin };
   if (typeof c.operator_id !== 'string' && c.operator_id !== null) {
     return { code: 'bad_identity_card', detail: 'card operator_id is neither an id nor null' };
   }

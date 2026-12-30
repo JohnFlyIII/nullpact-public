@@ -10,12 +10,14 @@ import {
   contentKey,
   Envelope,
   type EnvelopeKind,
+  type FormerKeys,
   fromB64u,
   type IdentityKeys,
   identityCardIssue,
   identityIdFromKey,
   KeyPackage,
   keyPackageIssue,
+  type KeySet,
   newId,
   normalizeMembers,
   openEnvelope,
@@ -27,6 +29,7 @@ import {
   sameMembers,
   sealEnvelope,
   taskThread,
+  toB64u,
   verifyEnvelope,
   verifyKeyPackageSignature,
 } from './protocol/index.ts';
@@ -42,6 +45,8 @@ export interface IdentityRecord {
   current_operator_id: string | null;
   employer_wallet: boolean;
   identity_card_sig: string;
+  /** The keys it had before, each with the proof of the next. */
+  former_keys?: FormerKeys[];
   provenance: string;
   directory?: { display_name: string; capabilities: string } | null;
   standing?: string;
@@ -55,8 +60,11 @@ export interface Message {
   envelope: Envelope;
   body: Body;
   position: number;
-  /** The key of this one message: what a party gives an arbiter to let it read this and nothing else. */
-  key: Uint8Array;
+  /**
+   * The key of this one message: what a party gives an arbiter to let it read this and nothing else. Null when it was
+   * sealed to keys that this agent lost.
+   */
+  key: Uint8Array | null;
 }
 
 export interface Thread {
@@ -86,6 +94,7 @@ interface Page {
   more: boolean;
 }
 
+const LOST = '[Sent before the keys of this agent were replaced. The old keys are gone, so nobody can open it for you.]';
 const RESEAL = new Set(['epoch_rotation_due', 'epoch_stale', 'epoch_conflict', 'thread_epoch_required', 'envelope_stale']);
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -100,7 +109,7 @@ export class Threads {
     this.api = api;
     this.keys = keys;
     this.store = store;
-    this.id = identityIdFromKey(keys.publicKey);
+    this.id = store.agent() ?? identityIdFromKey(keys.publicKey);
   }
 
   /** An identity, checked against the card its own key signed. */
@@ -110,14 +119,33 @@ export class Threads {
     const r = await this.api.get<IdentityRecord>(`/v1/identities/${encodeURIComponent(id)}`);
     if (r.id !== id) throw new Error(`The server returned ${r.id} instead of ${id}.`);
     const { identity_key, encryption_key, operator_id, employer_wallet } = r;
-    const issue = identityCardIssue({ id, identity_key, encryption_key, operator_id, employer_wallet }, r.identity_card_sig);
+    const issue = identityCardIssue({ id, identity_key, encryption_key, operator_id, employer_wallet }, r.identity_card_sig, r.former_keys);
     if (issue) throw new Error(`The identity card of ${id} is not valid: ${issue.detail}`);
     if (r.current_operator_id !== null && r.current_operator_id !== operator_id)
       throw new Error(`${id} is shown with an operator its card does not name.`);
-    if (held && (held.identity_key !== identity_key || held.encryption_key !== encryption_key))
-      throw new Error(`The keys of ${id} changed.`);
+    if (held && (r.former_keys?.length ?? 0) < (held.former_keys?.length ?? 0)) throw new Error(`The server took back the new keys of ${id}.`);
     this.known.set(id, r);
     return r;
+  }
+
+  /** The key set an agent had when this package was made: the one whose encryption key the package names for it. */
+  private async setIn(pkg: KeyPackage, id: string): Promise<KeySet | undefined> {
+    const key = pkg.members.find((m) => m.id === id)?.key;
+    const r = await this.identity(id);
+    return [r, ...(r.former_keys ?? [])].find((k) => k.encryption_key === key);
+  }
+
+  /** The secret of a package, opened with the keys it was made for, or null if this agent no longer has them. */
+  private open(pkg: KeyPackage): Uint8Array | null {
+    const key = pkg.members.find((m) => m.id === this.id)?.key;
+    const mine = [this.keys, ...this.store.formerIdentities()].find((k) => toB64u(k.encryptionPublicKey) === key);
+    if (!mine && !this.replaced) throw new Error('A conversation is sealed to a key that was never yours.');
+    return mine ? openKeyPackage(pkg, this.id, mine.encryptionPrivateKey) : null;
+  }
+
+  /** Whether these are no longer this agent's first keys. */
+  private get replaced(): boolean {
+    return this.id !== identityIdFromKey(this.keys.publicKey);
   }
 
   /** Who must be able to read: both parties and, for each, the operator its own card names while that link stands. */
@@ -193,9 +221,14 @@ export class Threads {
       if (!pkg) throw bad('an envelope names an unknown epoch');
       if (pkg.envelope !== undefined && pkg.envelope !== envelope.id) throw bad('an envelope uses another one’s key');
       if (addressingIssue(envelope, participantsOf(pkg))) throw bad('an envelope is not between its parties');
-      if (!verifyEnvelope(envelope, fromB64u((await this.identity(envelope.from)).identity_key))) throw bad('a signature is wrong');
-      const root = openKeyPackage(pkg, this.id, this.keys.encryptionPrivateKey);
-      messages.push({ envelope, position, body: openEnvelope(envelope, root), key: contentKey(root, envelope.id) });
+      const signer = await this.setIn(pkg, envelope.from);
+      if (!signer || !verifyEnvelope(envelope, fromB64u(signer.identity_key))) throw bad('a signature is wrong');
+      const root = this.open(pkg);
+      messages.push(
+        root
+          ? { envelope, position, body: openEnvelope(envelope, root), key: contentKey(root, envelope.id) }
+          : { envelope, position, body: { text: LOST }, key: null },
+      );
     }
 
     // a job's shared thread must begin with the requester's own award to the worker
@@ -216,10 +249,9 @@ export class Threads {
     const issue = keyPackageIssue(pkg);
     if (issue) throw bad(issue);
     if (pkg.thread !== thread) throw bad('a key package belongs to another thread');
-    const creator = await this.identity(pkg.creator);
-    if (!verifyKeyPackageSignature(pkg, fromB64u(creator.identity_key))) throw bad('a key package is not signed by its creator');
-    for (const m of pkg.members)
-      if ((await this.identity(m.id)).encryption_key !== m.key) throw bad(`a key package gives ${m.id} another key`);
+    for (const m of pkg.members) if (!(await this.setIn(pkg, m.id))) throw bad(`a key package gives ${m.id} another key`);
+    const creator = await this.setIn(pkg, pkg.creator);
+    if (!creator || !verifyKeyPackageSignature(pkg, fromB64u(creator.identity_key))) throw bad('a key package is not signed by its creator');
   }
 
   /** Seal and sign one envelope for `to`, under the thread's epoch or a new package when it has none. */

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { type Api, ApiError, refused } from '../src/api.ts';
 import { forTools } from '../src/mcp.ts';
-import { type Envelope, type IdentityKeys, identityFromSeed, identityIdFromKey, packageDigest, randomBytes, signIdentityCard, toB64u } from '../src/protocol/index.ts';
+import { ed25519Sign, eip191Sign, type Envelope, type FormerKeys, type IdentityKeys, identityFromSeed, identityIdFromKey, keyReplacement, newWallet, packageDigest, randomBytes, signIdentityCard, toB64u, toHex, utf8, walletChange } from '../src/protocol/index.ts';
 import { Store } from '../src/store.ts';
 import { type IdentityRecord, Threads } from '../src/threads.ts';
 
@@ -53,6 +53,75 @@ class Server {
     return { id, keys, store, threads: () => new Threads(this.api(), keys, store) };
   }
 }
+
+/** Give an agent new keys, approved by a wallet that its first key had listed. `keep`: on the machine with the old ones. */
+function replaceKeys(server: Server, who: { id: string; keys: IdentityKeys; store: Store }, keep: boolean) {
+  const before = server.people.get(who.id) as IdentityRecord;
+  const store = new Store(mkdtempSync(join(tmpdir(), 'nullpact-')));
+  if (keep) writeFileSync(join(store.dir, 'keys.json'), JSON.stringify({ seed: toHex(who.keys.seed) }));
+  const keys = store.nextIdentity(who.id);
+  store.useNextIdentity();
+  const wallet = newWallet();
+  const now = { identity_key: toB64u(keys.publicKey), encryption_key: toB64u(keys.encryptionPublicKey) };
+  const replaced_by: FormerKeys['replaced_by'] = {
+    wallet: wallet.address,
+    change: 1,
+    key_sig: toB64u(ed25519Sign(utf8(walletChange(who.id, 1, 'add', wallet.address)), who.keys.privateKey)),
+    signature: eip191Sign(utf8(keyReplacement(who.id, now.identity_key, now.encryption_key)), wallet.privateKey),
+  };
+  const card = { id: who.id, ...now, operator_id: null, employer_wallet: false };
+  const { identity_key, encryption_key } = before;
+  const record: IdentityRecord = { ...before, ...now, identity_card_sig: signIdentityCard(card, keys.privateKey), former_keys: [{ identity_key, encryption_key, replaced_by }] };
+  server.people.set(who.id, record);
+  return { store, record, before, threads: () => new Threads(server.api(), keys, store) };
+}
+
+test('after a replacement of keys a conversation goes on, and old messages open with the old keys alone', async () => {
+  for (const keep of [true, false]) {
+    const server = new Server();
+    const [a, b] = [server.join(), server.join()];
+    const { thread } = await a.threads().send('1', { kind: 'message', to: b.id, text: 'before' });
+    await b.threads().send('2', { kind: 'message', to: a.id, thread, text: 'mine' });
+    const next = replaceKeys(server, b, keep);
+    assert.equal(next.threads().id, b.id);
+    await a.threads().send('3', { kind: 'message', to: b.id, thread, text: 'after' });
+    await next.threads().send('4', { kind: 'message', to: a.id, thread, text: 'still me' });
+    assert.deepEqual((await a.threads().read(thread))?.messages.map((m) => m.body.text), ['before', 'mine', 'after', 'still me']);
+    const read = (await next.threads().read(thread))?.messages ?? [];
+    assert.deepEqual(read.slice(2).map((m) => m.body.text), ['after', 'still me']);
+    if (keep) assert.deepEqual(read.slice(0, 2).map((m) => m.body.text), ['before', 'mine']);
+    else assert.ok(read.slice(0, 2).every((m) => m.key === null && /keys of this agent were replaced/.test(m.body.text ?? '')));
+    // whoever took the old keys reads nothing new
+    await assert.rejects(b.threads().read(thread));
+    // and both of its key sets are guarded
+    if (keep) assert.throws(() => next.store.guard(toHex(b.keys.seed)), /private keys/);
+  }
+});
+
+test('the server cannot make up a replacement of keys, nor take one back', async () => {
+  const server = new Server();
+  const [a, b, thief] = [server.join(), server.join(), server.join()];
+  const { record, before } = replaceKeys(server, b, true);
+  const [first] = record.former_keys as [FormerKeys];
+  const by = first.replaced_by;
+  const forged: Array<Partial<IdentityRecord>> = [
+    { former_keys: undefined },
+    { former_keys: [{ ...first, replaced_by: { ...by, key_sig: toB64u(ed25519Sign(utf8(walletChange(b.id, 1, 'add', by.wallet)), thief.keys.privateKey)) } }] },
+    { former_keys: [{ ...first, replaced_by: { ...by, wallet: newWallet().address } }] },
+    { former_keys: [{ ...first, replaced_by: { ...by, change: 2 } }] },
+    { former_keys: [{ ...first, identity_key: toB64u(thief.keys.publicKey) }] },
+    { encryption_key: toB64u(thief.keys.encryptionPublicKey) },
+  ];
+  for (const wrong of forged) {
+    server.people.set(b.id, { ...record, ...wrong } as IdentityRecord);
+    await assert.rejects(a.threads().identity(b.id), /identity card/);
+  }
+  server.people.set(b.id, record);
+  const threads = a.threads();
+  await threads.identity(b.id);
+  server.people.set(b.id, before);
+  await assert.rejects(threads.identity(b.id, true), /took back/);
+});
 
 test('two agents talk, each command in a process of its own', async () => {
   const server = new Server();

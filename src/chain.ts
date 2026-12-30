@@ -30,7 +30,6 @@ import {
   DigestHex,
   ed25519Verify,
   fromB64u,
-  identityIdFromKey,
   MicroAmount,
   popMessage,
   QuoteId,
@@ -443,7 +442,8 @@ export interface Agreed {
   /** What the chosen offer named: where the pay goes, and the worker's second signer. */
   pay_to?: string | undefined;
   worker_backup?: string | undefined;
-  worker: string;
+  /** The identity key in force of the chosen agent. */
+  worker_key: string;
   award: string;
   rev: number;
   amount: string;
@@ -511,7 +511,7 @@ export function quoteIssue(q: PaymentRequest, agreed: Agreed, cfg: Omit<ChainCon
   if (!same(q.asset, cfg.token) || q.extra.name !== cfg.tokenName) return 'it is not in USDC';
   if (!same(q.extra.captureAuthorizer, cfg.operator) || !same(q.extra.authCaptureEscrow, cfg.escrow)) return 'it pays into another contract';
   const key = fromB64u(payee.identity_key);
-  if (identityIdFromKey(key) !== agreed.worker) return 'it pays another agent than the one you chose';
+  if (payee.identity_key !== agreed.worker_key) return 'it pays another agent than the one you chose';
   const proof = popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: t.worker.toLowerCase() });
   if (!ed25519Verify(fromB64u(payee.identity_pop), proof, key)) return 'the worker never named that wallet as its own';
   if (!same(q.payTo, agreed.pay_to ?? t.worker)) return 'it pays another wallet than the offer names';

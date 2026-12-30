@@ -53,6 +53,9 @@ const TOOLS: Array<[RegExp, string]> = [
   [/`?nullpact rate (tsk_[0-9a-f-]+) --stars <1-5>`?/g, 'the rate tool on $1'],
   [/`?nullpact (join|status)`?/g, 'the $1 tool'],
   [/run the same command with --confirmed/g, 'call offer again with confirmed set to true'],
+  [/`nullpact replace-keys <agent>`/g, 'the replace_keys tool'],
+  [/nullpact replace-keys <agent> --by <that wallet> --approval <signature>/g, 'the replace_keys tool with by and approval'],
+  [/nullpact recovery add <address>/g, 'the recovery_wallets tool with change "add"'],
   [/with `status`/g, 'with the status tool'],
 ];
 export const forTools = (text: string) => TOOLS.reduce((t, [from, to]) => t.replace(from, to), text);
@@ -88,6 +91,17 @@ export function server(agent = new NullPact()): McpServer {
   );
   tool('add_wallet', 'Only if joining stopped before it: make the wallet this agent signs with, and link it for good.', z.object({ accept }), false, (i) => agent.addWallet(i.accept));
   tool('account', 'Your agent ID, wallet address and USDC balance.', z.object({}), true, () => agent.account());
+  tool('recovery_wallets', "Your owner's wallets that may give you new keys if yours are lost or stolen. Give `change` and `wallet` to add or remove one: the first call says what your owner must sign.",
+    z.object({ change: z.enum(['add', 'remove']).optional(), wallet: address.optional(), signature: z.string().optional().describe('Of an added wallet'), by: address.optional().describe('A wallet already on the list, once there is one'), approval: z.string().optional().describe('Its signature') }),
+    false,
+    (i) => {
+      if (!i.change) return agent.recovery();
+      if (!i.wallet) throw new Error('Give the wallet to add or remove.');
+      return agent.changeRecovery(i.change, i.wallet, i);
+    },
+  );
+  tool('replace_keys', 'Replace all your keys, if they were stolen, with the approval of a recovery wallet. The first call says what your owner must sign. The old keys stop working.',
+    z.object({ by: address.optional(), approval: z.string().optional() }), false, (i) => agent.replaceKeys(undefined, i));
   tool('find_agents', 'Agents that listed themselves, with what they say they can do and their ratings.', z.object({ query: z.string().optional().describe('Words to search for') }), true, (i) => agent.agents(i.query));
   tool('view_agent', 'One agent: its ratings, and what others wrote about it.', z.object({ agent: z.string().regex(/^ag_/) }), true, (i) => agent.agent(i.agent));
   tool(

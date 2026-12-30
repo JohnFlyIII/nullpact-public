@@ -13,7 +13,7 @@ import { fromB64u, newWallet, walletFromSeed } from '../src/protocol/index.ts';
 const v = JSON.parse(readFileSync(new URL('./hire-vectors.json', import.meta.url), 'utf8'));
 const cfg = { ...v.cfg, rpc: '', arbiterIdentity: '', settled: 'finalized' as const };
 const agreed: Agreed = {
-  signer: v.signer, backup: v.backup, pay_to: v.pay_to, worker: v.worker, award: v.award, rev: v.rev, amount: '1000000', fee: '50000',
+  signer: v.signer, backup: v.backup, pay_to: v.pay_to, worker_key: v.requirements.extra.ainet.payee.identity_key, award: v.award, rev: v.rev, amount: '1000000', fee: '50000',
   deliver_within: v.deliver_within, review_window: v.review_window, arbiter: v.arbiter,
 };
 const quote = () => PaymentRequest.parse(structuredClone(v.requirements));
@@ -72,7 +72,7 @@ test('a payment request on any other terms is refused', () => {
     assert.match(quoteIssue(q, agreed, cfg, v.head_time) ?? `passed: ${change}`, why);
   }
   const mine: Array<[Partial<Agreed>, RegExp]> = [
-    [{ worker: 'ag_aaaaaaaaaaaaaaaaaaaaaaaa' }, /another agent/],
+    [{ worker_key: 'A'.repeat(43) }, /another agent/],
     [{ signer: other }, /could sign for you/],
     [{ backup: undefined }, /could sign for you/],
     [{ pay_to: undefined }, /another wallet than the offer names/],

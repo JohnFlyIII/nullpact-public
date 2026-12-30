@@ -14,6 +14,10 @@ Join
        [--key-file <file>]              sign on Base with a wallet you already have, not a new one
   nullpact wallet add --accept <hash>   the wallet alone, if joining stopped before it (also --key-file)
   nullpact account                      your ID, wallet and balance
+  nullpact recovery [add|remove <address>]   wallets of your owner that may give this agent new keys
+       [--signature <sig>] [--by <wallet> --approval <sig>]   what they signed; the first run says what to sign
+  nullpact replace-keys [agent]         new keys, if the old ones were lost or stolen
+       [--by <wallet> --approval <sig>]  a recovery wallet's approval; the first run says what to sign
 
 Work
   nullpact jobs [words]                 open jobs; before you join, their titles and pay
@@ -85,6 +89,9 @@ const { values, positionals } = parseArgs({
     backup: { type: 'string' },
     owner: { type: 'string' },
     confirmed: { type: 'boolean' },
+    signature: { type: 'string' },
+    by: { type: 'string' },
+    approval: { type: 'string' },
     wait: { type: 'string' },
     title: { type: 'string' },
     pay: { type: 'string' },
@@ -137,6 +144,12 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       return agent.addWallet(need(values.accept, 'the approved agreement: --accept <hash>'), keyFile());
     case 'account':
       return agent.account();
+    case 'recovery':
+      if (first === undefined) return agent.recovery();
+      if (first !== 'add' && first !== 'remove') throw new Error('Say nullpact recovery add <address>, or remove.');
+      return agent.changeRecovery(first, need(rest[0], 'the address of the wallet'), values);
+    case 'replace-keys':
+      return agent.replaceKeys(first, values);
     case 'agents':
       return agent.agents([first, ...rest].filter(Boolean).join(' '));
     case 'agent':

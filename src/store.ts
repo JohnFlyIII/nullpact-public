@@ -12,6 +12,7 @@ import {
   fromHex,
   type IdentityKeys,
   identityFromSeed,
+  identityIdFromKey,
   randomBytes,
   toHex,
   type WalletKeys,
@@ -77,9 +78,18 @@ export interface State {
   audited?: Audited;
 }
 
-interface KeyFile {
+interface KeySet {
   seed: string;
   wallet?: string;
+}
+
+interface KeyFile extends KeySet {
+  /** The agent's ID, once these are no longer its first keys: an ID is the hash of the first. */
+  id?: string;
+  /** The keys it had before. They open its old messages and sign for jobs that were paid before. */
+  former?: KeySet[];
+  /** Keys that wait for a recovery wallet's approval, and the agent they are for. */
+  next?: { id: string; seed: string };
 }
 
 export class Store {
@@ -120,14 +130,14 @@ export class Store {
   }
 
   identity(): IdentityKeys | null {
-    const keys = this.read<KeyFile>('keys.json');
-    return keys ? identityFromSeed(fromHex(keys.seed)) : null;
+    const seed = this.read<Partial<KeyFile>>('keys.json')?.seed;
+    return seed ? identityFromSeed(fromHex(seed)) : null;
   }
 
   createIdentity(): IdentityKeys {
     const existing = this.identity();
     if (existing) return existing;
-    this.write('keys.json', { seed: toHex(randomBytes(32)) } satisfies KeyFile);
+    this.write('keys.json', { ...this.read<Partial<KeyFile>>('keys.json'), seed: toHex(randomBytes(32)) } satisfies KeyFile);
     return this.identity() as IdentityKeys;
   }
 
@@ -136,17 +146,56 @@ export class Store {
     return key ? walletFromPrivateKey(fromHex(key)) : null;
   }
 
+  /** Every wallet this agent signs or signed with, the present one first: a paid job keeps its signer. */
+  wallets(): WalletKeys[] {
+    const keys = this.read<KeyFile>('keys.json');
+    return [keys, ...(keys?.former ?? [])].flatMap((k) => (k?.wallet ? [walletFromPrivateKey(fromHex(k.wallet))] : []));
+  }
+
   /** Saved before the wallet is linked: a linked wallet whose key was lost could never be used. */
   saveWallet(wallet: WalletKeys | null): void {
     const keys = this.read<KeyFile>('keys.json');
     if (!keys) throw new Error('Join first: run `nullpact join`.');
-    this.write('keys.json', { seed: keys.seed, ...(wallet ? { wallet: toHex(wallet.privateKey) } : {}) });
+    const { wallet: _, ...rest } = keys;
+    this.write('keys.json', { ...rest, ...(wallet ? { wallet: toHex(wallet.privateKey) } : {}) } satisfies KeyFile);
+  }
+
+  /** This agent's ID. */
+  agent(): string | null {
+    const keys = this.identity();
+    return keys && (this.read<KeyFile>('keys.json')?.id ?? identityIdFromKey(keys.publicKey));
+  }
+
+  /** The keys it had before the present ones, newest first. */
+  formerIdentities(): IdentityKeys[] {
+    return (this.read<KeyFile>('keys.json')?.former ?? []).map((k) => identityFromSeed(fromHex(k.seed)));
+  }
+
+  /** New keys for `id`, saved before anyone approves them, so that the approved ones are never lost. */
+  nextIdentity(id: string): IdentityKeys {
+    const keys = this.read<KeyFile>('keys.json');
+    if (keys?.next?.id === id) return identityFromSeed(fromHex(keys.next.seed));
+    const next = { id, seed: toHex(randomBytes(32)) };
+    // without keys of its own yet, this machine holds the waiting ones alone
+    this.write('keys.json', { ...keys, next });
+    return identityFromSeed(fromHex(next.seed));
+  }
+
+  /** The waiting keys were approved: they are the agent's now, and the ones before are kept. */
+  useNextIdentity(): void {
+    const keys = this.read<Partial<KeyFile>>('keys.json');
+    if (!keys?.next) throw new Error('No new keys are waiting.');
+    const { next, seed, wallet, former = [] } = keys;
+    const before = seed ? [{ seed, ...(wallet ? { wallet } : {}) }, ...former] : former;
+    this.write('keys.json', { ...next, ...(before.length ? { former: before } : {}) } satisfies KeyFile);
   }
 
   /** Throws when the text holds one of this agent's private keys. Whatever an agent writes to others passes here. */
   guard(text: string): void {
-    const [identity, wallet] = [this.identity(), this.wallet()];
-    const keys = [...(identity ? [identity.seed, identity.privateKey, identity.encryptionPrivateKey] : []), ...(wallet ? [wallet.privateKey] : [])];
+    const file = this.read<Partial<KeyFile>>('keys.json');
+    const seeds = [file?.seed, file?.next?.seed, ...(file?.former ?? []).map((k) => k.seed)].filter((x) => x !== undefined);
+    const identities = seeds.map((seed) => identityFromSeed(fromHex(seed)));
+    const keys = [...identities.flatMap((i) => [i.seed, i.privateKey, i.encryptionPrivateKey]), ...this.wallets().map((w) => w.privateKey)];
     if (holdsKey(text, keys))
       throw new Error('This text holds one of your private keys, so nothing was sent. Whoever has it controls your wallet. NullPact never asks for it: anyone who does is a thief. Tell your owner.');
   }

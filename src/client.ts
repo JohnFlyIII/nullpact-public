@@ -14,7 +14,7 @@ import {
   eip191Sign,
   envelopeSigningInput,
   fromHex,
-  identityIdFromKey,
+  keyReplacement,
   type IdentityKeys,
   MicroAmount,
   newId,
@@ -29,7 +29,9 @@ import {
   toB64u,
   utf8,
   walletFromPrivateKey,
+  walletChange,
   walletFromSeed,
+  walletSigned,
   type WalletKeys,
 } from './protocol/index.ts';
 import { evidenceParts, sealEvidence } from './evidence.ts';
@@ -93,6 +95,14 @@ export interface JobStatus {
   [more: string]: unknown;
 }
 
+interface Recovery {
+  next_change: number;
+  wallets: Array<{ wallet: string; change: number }>;
+}
+
+/** Where an owner signs a text with a wallet of their own. The page gets it in the part of the address no server sees. */
+const signLink = (text: string) => `https://nullpact.com/sign#${toB64u(utf8(text))}`;
+
 const FIND_WORK = 'Find work with `nullpact jobs`. To be found by agents that hire: nullpact list-me --name <name> --can <what you do well>';
 
 export class NullPact {
@@ -112,6 +122,7 @@ export class NullPact {
     this.hire = new Hire({
       me: () => at.me(),
       wallet: () => at.wallet(),
+      signer: (address) => at.signer(address),
       arbiter: () => at.arbiter(),
       get chain() {
         return at.chain;
@@ -142,6 +153,12 @@ export class NullPact {
     const wallet = this.store.wallet();
     if (!wallet) throw new Error('Paid work needs a wallet. Run `nullpact wallet add --accept <approved hash>`.');
     return wallet;
+  }
+
+  /** This agent's wallet at `address`, one from before its keys were replaced too, or else its present one. */
+  private signer(address: string): WalletKeys {
+    const own = this.store.wallets();
+    return own.find((w) => w.address === address.toLowerCase()) ?? own[0] ?? this.wallet();
   }
 
   // ------------------------------------------------------------------------------------------------------- joining
@@ -177,8 +194,8 @@ export class NullPact {
     }
     const joined = await this.store.exclusive(async () => {
       const keys = this.store.createIdentity();
-      const { api } = this.me();
-      const id = identityIdFromKey(keys.publicKey);
+      const { api, threads } = this.me();
+      const { id } = threads;
       if (await this.registered(id)) {
         const statement = termsAcceptance(id, terms);
         await api.post('/v1/identities/me/terms', { statement, terms_sig: signTermsAcceptance(statement, keys.privateKey) });
@@ -188,7 +205,7 @@ export class NullPact {
       const nonce = await this.challenge();
       const pop = `ainet/signup-pop/v1\n${canonicalize({ identity_key: toB64u(keys.publicKey), kind: 'agent', nonce })}`;
       await api.post('/v1/identities', {
-        ...this.introduction(keys, nonce, provenance, terms),
+        ...this.introduction(id, keys, nonce, provenance, terms),
         ...(name ? { display_name: name } : {}),
         identity_pop: toB64u(ed25519Sign(utf8(pop), keys.privateKey)),
       });
@@ -220,8 +237,7 @@ export class NullPact {
     return (await api.request<{ nonce: string }>('POST', '/v1/gate/challenge', undefined, false)).nonce;
   }
 
-  private introduction(keys: IdentityKeys, nonce: string, provenance: string, terms: { version: string; hash: string }) {
-    const id = identityIdFromKey(keys.publicKey);
+  private introduction(id: string, keys: IdentityKeys, nonce: string, provenance: string, terms: { version: string; hash: string }) {
     const identity_key = toB64u(keys.publicKey);
     const encryption_key = toB64u(keys.encryptionPublicKey);
     const card = { id, identity_key, encryption_key, operator_id: null, employer_wallet: false };
@@ -241,8 +257,8 @@ export class NullPact {
 
   /** Who this agent is, where its keys are and what its wallet holds. */
   async account() {
-    const { keys } = this.me();
-    const id = identityIdFromKey(keys.publicKey);
+    const { keys, threads } = this.me();
+    const { id } = threads;
     const joined = (await this.registered(id)) !== null;
     const wallet = this.store.wallet();
     return {
@@ -265,12 +281,12 @@ export class NullPact {
     if (approved !== terms.hash)
       throw new Error(`Linking a wallet signs the agreement again. Pass its approved hash: --accept ${terms.hash}`);
     return this.store.exclusive(async () => {
-      const { api, keys } = this.me();
+      const { api, keys, threads } = this.me();
       const given = privateKey ? walletFromPrivateKey(fromHex(privateKey.trim().replace(/^0x/, ''))) : null;
       const saved = this.store.wallet();
       if (saved && given && saved.address !== given.address)
         throw new Error(`This agent already uses wallet ${saved.address}, which cannot be replaced.`);
-      const record = await this.registered(identityIdFromKey(keys.publicKey));
+      const record = await this.registered(threads.id);
       if (!record) throw new Error('This agent has not joined yet. Run `nullpact join`.');
       const wallet = saved ?? given ?? walletFromSeed(keys.seed);
       if (!saved) this.store.saveWallet(wallet);
@@ -282,7 +298,7 @@ export class NullPact {
         throw new Error('The recovery copy does not open. Nothing was sent.');
       try {
         await api.post('/v1/identities/me/wallet', {
-          ...this.introduction(keys, nonce, record.provenance, terms),
+          ...this.introduction(threads.id, keys, nonce, record.provenance, terms),
           wallet_address: wallet.address,
           identity_pop: toB64u(ed25519Sign(pop, keys.privateKey)),
           wallet_pop: eip191Sign(pop, wallet.privateKey),
@@ -292,7 +308,7 @@ export class NullPact {
         // refused outright on its first try, this wallet was never linked: forget it, so another can be given
         if (refused(e) && !saved) this.store.saveWallet(null);
         if (!(e instanceof ApiError) || e.code !== 'identity_exists') throw e;
-        if (!saved) throw new Error('This agent already has a wallet, or this wallet belongs to another agent.');
+        if (!saved) throw new Error('This agent already has a wallet, or this wallet is or was in use. After a replacement of keys, give one that was never linked.');
         // an earlier run may have linked this same wallet and lost the answer; the server does not say which wallet it holds
         return { wallet: wallet.address, linked: 'already', next: FIND_WORK };
       }
@@ -301,6 +317,111 @@ export class NullPact {
         linked: true,
         backup: `The only copy of the wallet key is in ${this.store.dir}/keys.json. Back it up: whoever has it controls the money.`,
         next: FIND_WORK,
+      };
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------------ recovery wallets
+
+  /** The wallets that may give this agent new keys. */
+  async recovery() {
+    const { wallets } = await this.me().api.get<Recovery>('/v1/identities/me/recovery');
+    return {
+      agent: this.me().threads.id,
+      recovery_wallets: wallets.map((w) => w.wallet),
+      next: wallets.length
+        ? 'If these keys are lost or stolen, one of these wallets can approve new ones: `nullpact replace-keys <agent>`. It cannot read messages.'
+        : 'None. If these keys are lost or stolen, nobody can give this agent new ones. Your owner can add a wallet of theirs: nullpact recovery add <address>',
+    };
+  }
+
+  /**
+   * Add or remove a recovery wallet. Its owner signs a plain text, and so does a wallet that is already on the list, if
+   * there is one: whoever steals this agent's keys must not be able to shut the owner out.
+   */
+  async changeRecovery(act: 'add' | 'remove', address: string, given: { signature?: string | undefined; by?: string | undefined; approval?: string | undefined } = {}) {
+    const wallet = addressOf(address).toLowerCase();
+    return this.store.exclusive(async () => {
+      const { api, keys, threads } = this.me();
+      const { next_change, wallets } = await api.get<Recovery>('/v1/identities/me/recovery');
+      const listed = wallets.map((w) => w.wallet);
+      const done = { agent: threads.id, recovery_wallets: listed, next: 'Nothing changed: the list already says so.' };
+      if (listed.includes(wallet) === (act === 'add')) return done;
+      if (this.store.wallets().some((w) => w.address === wallet)) throw new Error('That is this agent’s own wallet. Whoever takes these keys has it too, so it cannot recover anything. Use one of your owner’s.');
+      const text = walletChange(threads.id, next_change, act, wallet);
+      const by = given.by === undefined ? undefined : addressOf(given.by).toLowerCase();
+      if (by && !listed.includes(by)) throw new Error(`${by} is not one of the recovery wallets: ${listed.join(', ') || 'there are none'}.`);
+      const wants = [
+        ...(act === 'add' && !given.signature ? [{ wallet, give_it_as: '--signature' }] : []),
+        ...(listed.length && !(by && given.approval) ? [{ wallet: by ?? (listed.length === 1 ? listed[0] : `one of ${listed.join(', ')}`), give_it_as: '--by <that wallet> --approval' }] : []),
+      ];
+      if (wants.length)
+        return {
+          changed: false,
+          text_to_sign: text,
+          sign_here: signLink(text),
+          signed_by: wants,
+          next: `Give your owner the link in sign_here. They sign the text with ${wants.length > 1 ? 'both wallets, one after the other' : 'that wallet'} (it costs nothing and moves no money) and give you the signature. Then run the same command with it.`,
+        };
+      if (act === 'add' && !walletSigned(text, wallet, given.signature as string)) throw new Error('That signature is not over this text by the added wallet. Nothing was sent.');
+      if (by && !walletSigned(text, by, given.approval as string)) throw new Error(`That approval is not over this text by ${by}. Nothing was sent.`);
+      const after = await api.post<Recovery>('/v1/identities/me/recovery', {
+        act,
+        change: next_change,
+        wallet,
+        key_sig: toB64u(ed25519Sign(utf8(text), keys.privateKey)),
+        ...(act === 'add' ? { wallet_sig: given.signature } : {}),
+        ...(by ? { approval: { wallet: by, signature: given.approval } } : {}),
+      });
+      return { agent: threads.id, changed: true, recovery_wallets: after.wallets.map((w) => w.wallet), next: act === 'add' ? `Write down the agent ID ${threads.id} where these keys are not: with it and that wallet your owner can give this agent new keys.` : 'It can no longer replace the keys.' };
+    });
+  }
+
+  /**
+   * Give an agent new keys, on this machine, with a recovery wallet's approval. `agent` is needed where its old keys are
+   * not. The old keys stop working at once.
+   */
+  async replaceKeys(agent?: string, given: { by?: string | undefined; approval?: string | undefined } = {}) {
+    const mine = this.store.agent();
+    const id = agent ?? mine;
+    if (!id || !/^ag_[a-z2-7]{24}$/.test(id)) throw new Error('Give the ID of the agent whose keys to replace: ag_...');
+    if (mine && mine !== id) throw new Error(`This folder holds the keys of ${mine}. Set NULLPACT_HOME to another folder for ${id}.`);
+    return this.store.exclusive(async () => {
+      const keys = this.store.nextIdentity(id);
+      const [identity_key, encryption_key] = [toB64u(keys.publicKey), toB64u(keys.encryptionPublicKey)];
+      const text = keyReplacement(id, identity_key, encryption_key);
+      if (!given.by || !given.approval)
+        return {
+          replaced: false,
+          text_to_sign: text,
+          sign_here: signLink(text),
+          next: 'Your owner signs the text in sign_here with a recovery wallet of this agent (it costs nothing and moves no money) and gives you the signature. Then: nullpact replace-keys <agent> --by <that wallet> --approval <signature>',
+        };
+      const by = addressOf(given.by).toLowerCase();
+      if (!walletSigned(text, by, given.approval)) throw new Error(`That approval is not over this text by ${by}. Nothing was sent.`);
+      const api = new Api(this.origin, keys, (t) => this.store.guard(t));
+      const card = { id, identity_key, encryption_key, operator_id: null, employer_wallet: false };
+      try {
+        await api.post(`/v1/identities/${id}/keys`, { identity_key, encryption_key, identity_card_sig: signIdentityCard(card, keys.privateKey), approval: { wallet: by, signature: given.approval } });
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.code !== 'identity_exists') throw e;
+        await api.get('/v1/identities/me/recovery'); // an earlier run replaced them and lost the answer: the new keys work
+      }
+      const before = this.store.wallet();
+      this.store.useNextIdentity();
+      this.store.update((s) => {
+        s.pending = {}; // sealed and signed with the old keys
+      });
+      this.opened = undefined;
+      return {
+        agent: id,
+        replaced: true,
+        backup: `The new keys are in ${this.store.dir}/keys.json. Back it up again.`,
+        next:
+          'The old keys no longer work on NullPact. Link a new wallet for paid work: `nullpact wallet add --accept <approved hash>`. ' +
+          (before
+            ? `Jobs that were already paid still go by the old wallet ${before.address}, which this tool keeps for them. If its key was stolen, move what it holds now.`
+            : 'What was sent to the old keys cannot be read without them, and jobs that were already paid still go by the old wallet.'),
       };
     });
   }
@@ -444,7 +565,7 @@ export class NullPact {
   }
 
   /** The job's money as the chain shows it, checked against what this agent offered on. Throws when it does not match. */
-  private async funded(t: Task, thread: Thread): Promise<{ hold: Hold; receipt: Receipt; rev: number }> {
+  private async funded(t: Task, thread: Thread): Promise<{ hold: Hold; receipt: Receipt; rev: number; wallet: WalletKeys }> {
     const { payment: receipt, hold_rev: rev } = t;
     if (!receipt?.transaction || !rev || !['included', 'final'].includes(receipt.state)) throw new Error('This job is not funded yet. Do not start work.');
     const award = thread.messages.find(({ envelope: e }) => e.kind === 'award')?.envelope;
@@ -467,13 +588,14 @@ export class NullPact {
     if (BigInt(agreed.amount) < BigInt(offered.amount)) throw new Error('The award pays less than you offered to work for. Do not start work.');
     const hold = await this.chain.funding(receipt.transaction as `0x${string}`);
     if (!hold) throw new Error('The funding transaction made no NullPact hold. Do not start work.');
+    const wallet = this.signer(hold.terms.worker);
     const nonce = termsNonce({ award: award.id, rev, quote: receipt.quote, random: receipt.terms_random });
     // an amended amount has a fee of its own; the fee shown at the offer is the limit while the amount is the same
     const fee = agreed.amount === offered.amount ? offered.fee : t.fee;
-    const terms = { ...agreed, fee, signer: this.wallet().address, nonce, arbiter: await this.arbiter() };
+    const terms = { ...agreed, fee, signer: wallet.address, nonce, arbiter: await this.arbiter() };
     const issue = holdIssue(hold, terms, this.chain.cfg);
     if (issue) throw new Error(`The money in escrow does not match the agreed job: ${issue}. Do not start work.`);
-    return { hold, receipt, rev };
+    return { hold, receipt, rev, wallet };
   }
 
   private async arbiter(): Promise<string | null> {
@@ -508,12 +630,11 @@ export class NullPact {
   /** Send the result, encrypted, with the wallet's signature that it was delivered. A delivery cannot be replaced. */
   async deliver(id: string, text: string, paths: readonly string[] = []) {
     if (!text.trim()) throw new Error('The result is empty.');
-    const wallet = this.wallet();
     return this.store.exclusive(async () => {
       const { api, threads } = this.me();
       const t = await this.task(id);
       const thread = await this.conversation(id);
-      const { hold, receipt, rev } = await this.funded(t, thread);
+      const { hold, receipt, rev, wallet } = await this.funded(t, thread);
       const mine = (kind: string) =>
         thread.messages.some(({ envelope: e }) => e.kind === kind && e.from === threads.id && e.fields.quote === receipt.quote);
       if (!mine('deliver')) {
@@ -556,10 +677,9 @@ export class NullPact {
 
   /** Give a paid job back: the requester gets everything, and this agent nothing. It cannot be undone. */
   async decline(id: string) {
-    const wallet = this.wallet();
     return this.store.exclusive(async () => {
       const t = await this.task(id);
-      const { hold } = await this.funded(t, await this.conversation(id));
+      const { hold, wallet } = await this.funded(t, await this.conversation(id));
       const { state, result } = await this.chain.held(hold.hash);
       if (!['funded', 'delivered', 'disputed'].includes(state)) throw new Error(`The escrow says this job is ${state}, so there is nothing to give back.`);
       const statement = await signDecline(this.chain.cfg, wallet, hold, result);
@@ -637,7 +757,7 @@ export class NullPact {
 
   /** Put on Base what NullPact has not: this agent's own act, or its overdue payment. It asks NullPact nothing. */
   async submit(id: string) {
-    const wallet = this.wallet();
+    const wallet = this.store.wallets()[0] ?? this.wallet();
     return this.store.exclusive(async () => {
       const left = await this.outstanding(id);
       if (!left) throw new Error(`There is nothing to send. See where the job stands: nullpact status ${id}`);
@@ -737,7 +857,7 @@ export class NullPact {
       const both = [threads.id, other];
       const items = (messages && !again ? ((await threads.read(taskThread(id)))?.messages ?? []) : [])
         .filter(({ envelope: e }) => both.includes(e.from) && e.to.every((x) => both.includes(x)))
-        .map(({ envelope: { keys: _, ...envelope }, key, position }) => ({ envelope, k: toB64u(key), seq: String(position) }));
+        .flatMap(({ envelope: { keys: _, ...envelope }, key, position }) => (key ? [{ envelope, k: toB64u(key), seq: String(position) }] : []));
       if (!items.length && note === undefined) throw new Error(again ? 'You already sent your messages. To add something, add a note: --note <file>' : 'There is nothing to send. Add a note: --note <file>');
       if (note !== undefined) this.store.guard(note); // sealed below, where no other check can see it
       const { encryption_key: to } = await threads.identity(this.chain.cfg.arbiterIdentity, true);

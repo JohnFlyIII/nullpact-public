@@ -78,6 +78,8 @@ export interface NewJob {
 interface Context {
   me(): { api: Api; threads: Threads };
   wallet(): WalletKeys;
+  /** The wallet of this agent at this address, which may be one it signed with before its keys were replaced. */
+  signer(address: string): WalletKeys;
   chain: Chain;
   store: Store;
   arbiter(): Promise<string | null>;
@@ -257,7 +259,7 @@ export class Hire {
       backup,
       pay_to: named('pay_to'),
       worker_backup: named('backup_signer'),
-      worker: String(award.fields.worker),
+      worker_key: (await this.at.me().threads.identity(String(award.fields.worker), true)).identity_key,
       award: award.id,
       rev: 1,
       ...posted,
@@ -411,7 +413,7 @@ export class Hire {
 
   async approve(id: string) {
     const act = async (hold: Hold, result: Hex) => {
-      const statement = await signConfirmation(this.at.chain.cfg, this.at.wallet(), hold.hash, result);
+      const statement = await signConfirmation(this.at.chain.cfg, this.at.signer(hold.terms.requester), hold.hash, result);
       return { statement, call: confirmCall(hold, statement.signature) };
     };
     return this.answer(id, act, 'confirmation', {
@@ -423,7 +425,7 @@ export class Hire {
   async dispute(id: string, reason: string) {
     if (!DISPUTE_REASONS.includes(reason as DisputeReason)) throw new Error(`Give a reason: ${DISPUTE_REASONS.join(', ')}.`);
     const act = async (hold: Hold) => {
-      const statement = await signDispute(this.at.chain.cfg, this.at.wallet(), hold.hash, reason as DisputeReason);
+      const statement = await signDispute(this.at.chain.cfg, this.at.signer(hold.terms.requester), hold.hash, reason as DisputeReason);
       return { statement, call: disputeCall(hold, reason as DisputeReason, statement.signature) };
     };
     return this.answer(id, act, 'dispute', {
@@ -439,7 +441,6 @@ export class Hire {
     act: 'confirmation' | 'dispute',
     done: Record<string, unknown>,
   ) {
-    this.at.wallet();
     return this.at.store.exclusive(async () => {
       const { chain, store } = this.at;
       const paid = store.state().paying[id];
@@ -463,7 +464,6 @@ export class Hire {
 
   /** Take the money back once nothing was delivered in time, when NullPact has not. */
   async refund(id: string) {
-    const wallet = this.at.wallet();
     return this.at.store.exclusive(async () => {
       const { api } = this.at.me();
       const { chain, store } = this.at;
@@ -474,6 +474,7 @@ export class Hire {
       const { state, held } = await chain.state(hold);
       const way = returnWay(hold, state, held, await chain.time());
       if (typeof way !== 'string') throw new Error(way.no);
+      const wallet = this.at.signer(hold.payment.payer);
       if (way === 'reclaim' && hold.payment.payer.toLowerCase() !== wallet.address) {
         const { to, data } = chain.reclaimCall(hold);
         return { job: id, refunded: false, send_from: hold.payment.payer, to, data, next: 'Only the wallet that paid can take this money back. Give your owner this transaction: they send it on Base from that wallet, with no value.' };
