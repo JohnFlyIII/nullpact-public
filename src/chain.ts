@@ -59,7 +59,7 @@ const BASE: ChainConfig = {
   escrow: getAddress('0xf96815976523e00e65be8f34ca5e64b4f41eb19c'),
   collector: getAddress('0x8612dfdc421f80336cd14e8ef9cb1e765db5ab88'),
   token: getAddress('0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'),
-  operator: getAddress('0x5c36c172ce3b30bb4f402b5addc6eb2c93da9bef'),
+  operator: getAddress('0x740cae4fb23583bcd385be2190470b7b5e8eb297'),
   arbiterIdentity: 'ag_4o4jwviefwhykuwk3oeo5lz7',
   tokenName: 'USD Coin',
   settled: 'finalized',
