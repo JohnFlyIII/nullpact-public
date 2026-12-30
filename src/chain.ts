@@ -336,7 +336,7 @@ export class Chain {
     const sender = createWalletClient({ account, chain, transport: http(this.cfg.rpc, { timeout: 20_000 }) });
     try {
       const request = await sender.prepareTransactionRequest({ to, data });
-      const raw = await sender.signTransaction(request);
+      const raw = await sender.signTransaction({ ...request, gas: gasLimit(request.gas) });
       return { raw, hash: keccak256(raw) };
     } catch (e) {
       if (offline(e)) throw e;
@@ -385,6 +385,12 @@ export class Chain {
     return { payment, terms: made.terms, hash: made.paymentHash, block: receipt.blockNumber };
   }
 }
+
+/**
+ * The gas a transaction may use: half more than the estimate, since the state may change before it lands. A payout that
+ * empties the contract's USDC in between makes a payment cost 17,100 more. Gas not used is not paid.
+ */
+export const gasLimit = (estimate: bigint) => (estimate * 3n) / 2n;
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 

@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { addressOf, type ChainConfig, chainConfig, holdIssue, type Payment, paymentHash, resultHash, signDecline, signDelivery, type Terms, termsHash, termsNonce, usdc } from '../src/chain.ts';
+import { addressOf, type ChainConfig, chainConfig, gasLimit, holdIssue, type Payment, paymentHash, resultHash, signDecline, signDelivery, type Terms, termsHash, termsNonce, usdc } from '../src/chain.ts';
 import { fromHex, walletFromPrivateKey } from '../src/protocol/index.ts';
 
 // made from the same inputs by another library (Python's eth-account), never by this tool
@@ -91,4 +91,9 @@ test('a test chain can never be Base mainnet', () => {
 
 test('amounts read as dollars', () => {
   assert.deepEqual([usdc(950_000n), usdc(1_000_000n), usdc(1n), usdc(12_345_678n)], ['0.95', '1.00', '0.000001', '12.345678']);
+});
+
+test('a payment still lands when a payout empties the contract first', () => {
+  // a real one ran out of gas: estimated 185,836, and the first USDC in the contract costs 17,100 more
+  assert.ok(gasLimit(185_836n) > 185_836n + 17_100n);
 });

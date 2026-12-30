@@ -6,7 +6,7 @@
 import { z } from 'zod';
 import { fromB64u, toB64u, utf8 } from './bytes.ts';
 import { canonicalize } from './canonical.ts';
-import { ed25519Sign, ed25519Verify, sha256Hex } from './crypto.ts';
+import { ed25519Sign, ed25519Verify, isAddress, sha256Hex } from './crypto.ts';
 import {
   base64url,
   DigestHex,
@@ -26,6 +26,8 @@ import { type Body, MAX_BODY_CT, openBody, sealBody } from './seal.ts';
 export const ENVELOPE_V2_DOMAIN = 'ainet/envelope/v2\n';
 
 const Revision = z.int().min(1);
+/** A wallet that an offer names for one job: lower case, as everything signed is. */
+const Wallet = z.string().refine(isAddress);
 const TaskTerms = {
   amount: MicroAmount.optional(),
   deliver_within: Seconds.optional(),
@@ -35,7 +37,9 @@ const TaskTerms = {
 /** The fields of each kind (§W8.1, §W16.2); any other member is refused. */
 export const KIND_FIELDS = {
   message: z.object({}).strict(),
-  offer: z.object({ amount: MicroAmount, listing_rev: Revision }).strict(),
+  offer: z
+    .object({ amount: MicroAmount, listing_rev: Revision, pay_to: Wallet.optional(), backup_signer: Wallet.optional() })
+    .strict(),
   award: z.object({ worker: IdentityId, offer: EnvelopeId, listing_rev: Revision, ...TaskTerms }).strict(),
   amend: z.object(TaskTerms).strict(),
   accept: z.object({ rev: Revision, quote: QuoteId, amend: EnvelopeId.optional() }).strict(),
