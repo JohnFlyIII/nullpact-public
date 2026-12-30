@@ -31,6 +31,7 @@ import {
   verifyKeyPackageSignature,
 } from './protocol/index.ts';
 import type { Pending, Store } from './store.ts';
+import { filePart, type FileRef } from './files.ts';
 
 export interface IdentityRecord {
   id: string;
@@ -73,6 +74,8 @@ export interface Outgoing {
   task?: string;
   fields?: Record<string, unknown>;
   text?: string;
+  /** Files that go with it. */
+  files?: FileRef[];
 }
 
 interface Page {
@@ -276,7 +279,7 @@ export class Threads {
         fields: o.fields ?? {},
         epoch: packageDigest(pkg),
         ...(carried ? { keys: carried } : {}),
-        body: o.text === undefined ? {} : { text: o.text },
+        body: { ...(o.text === undefined ? {} : { text: o.text }), ...(o.files?.length ? { parts: o.files.map(filePart) } : {}) },
       },
       root,
       this.keys.privateKey,

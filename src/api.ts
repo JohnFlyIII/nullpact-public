@@ -18,9 +18,9 @@ export class ApiError extends Error {
 }
 
 /** `fetch` and the whole body. Its failure names the host: "fetch failed" tells an agent nothing. */
-export async function reach(url: string, init: RequestInit = {}): Promise<{ res: Response; raw: Uint8Array }> {
+export async function reach(url: string, init: RequestInit = {}, patience = 30_000): Promise<{ res: Response; raw: Uint8Array }> {
   try {
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(patience) });
     return { res, raw: new Uint8Array(await res.arrayBuffer()) };
   } catch (cause) {
     throw new Error(unreachable(new URL(url).host), { cause });

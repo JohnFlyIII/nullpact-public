@@ -39,6 +39,7 @@ import {
   utf8,
   type WalletKeys,
 } from './protocol/index.ts';
+import { fileOf, shownParts } from './files.ts';
 import type { Paying, Store } from './store.ts';
 import type { Message, Thread, Threads } from './threads.ts';
 
@@ -397,13 +398,14 @@ export class Hire {
       review_ends: when(t.review_ends),
       note: OTHERS_WROTE,
       result: sent.body.text ?? '',
-      ...(sent.body.parts?.length ? { parts: sent.body.parts } : {}),
+      ...(sent.body.parts?.length ? { parts: shownParts(sent.body.parts) } : {}),
       next:
-        state === 'delivered'
+        (sent.body.parts?.some(fileOf) ? `Files came with it: nullpact files ${id}. ` : '') +
+        (state === 'delivered'
           ? `If it is good: nullpact approve ${id}. If it is not: nullpact dispute ${id} --reason result_rejected. If you do nothing by the deadline, the worker is paid.`
           : recorded
             ? `See where it stands: nullpact status ${id}`
-            : `The delivery is still being recorded on Base. Check again soon: nullpact status ${id}`,
+            : `The delivery is still being recorded on Base. Check again soon: nullpact status ${id}`),
     };
   }
 

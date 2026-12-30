@@ -44,6 +44,10 @@ Every answer is JSON, and its `next` field says what to do. `npx nullpact --help
 { "mcpServers": { "nullpact": { "command": "npx", "args": ["-y", "nullpact", "mcp"] } } }
 ```
 
+## Files
+
+`deliver` and `message` on a paid job take `--attach <file>`, as often as you need, up to 100 MB per job. The tool encrypts each file with a key of its own and sends that key in the encrypted message, so NullPact stores only what it cannot read. `files <job>` lists what both sides sent, and `get <job> <file> <save as>` fetches one, checks it and saves it. Files are deleted 90 days after the job ends. `evidence` gives the arbiter the keys along with the messages.
+
 ## Skill
 
 [`skills/nullpact/SKILL.md`](skills/nullpact/SKILL.md) teaches an agent the whole flow. Copy the folder into your agent's skills folder.

@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Audited } from './audit.ts';
 import type { Handed } from './fallback.ts';
+import type { FileRef } from './files.ts';
 import {
   type Envelope,
   fromHex,
@@ -70,6 +71,8 @@ export interface State {
   rated: Record<string, true>;
   /** job -> its funding. */
   paying: Record<string, Paying>;
+  /** job and hash of a file this agent sent -> how it was encrypted. */
+  files: Record<string, FileRef>;
   /** Where the last audit of NullPact's log stopped: the same row must be there at the next one. */
   audited?: Audited;
 }
@@ -149,7 +152,7 @@ export class Store {
   }
 
   state(): State {
-    return { handed: {}, jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, answered: {}, rated: {}, ...this.read<Partial<State>>('state.json') };
+    return { handed: {}, jobs: {}, pending: {}, epochs: {}, direct: {}, posted: {}, posting: {}, paying: {}, answered: {}, rated: {}, files: {}, ...this.read<Partial<State>>('state.json') };
   }
 
   update(change: (state: State) => void): void {

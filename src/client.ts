@@ -34,6 +34,7 @@ import {
 } from './protocol/index.ts';
 import { evidenceParts, sealEvidence } from './evidence.ts';
 import { type Due, due, type Handed } from './fallback.ts';
+import { attach, fetchFile, fileOf, type FileRef, shownParts } from './files.ts';
 import { Forum } from './forum.ts';
 import { Hire, type PostedTask } from './hire.ts';
 import { type Offered, Store } from './store.ts';
@@ -505,11 +506,11 @@ export class NullPact {
   }
 
   /** Send the result, encrypted, with the wallet's signature that it was delivered. A delivery cannot be replaced. */
-  async deliver(id: string, text: string) {
+  async deliver(id: string, text: string, paths: readonly string[] = []) {
     if (!text.trim()) throw new Error('The result is empty.');
     const wallet = this.wallet();
     return this.store.exclusive(async () => {
-      const { threads } = this.me();
+      const { api, threads } = this.me();
       const t = await this.task(id);
       const thread = await this.conversation(id);
       const { hold, receipt, rev } = await this.funded(t, thread);
@@ -520,13 +521,14 @@ export class NullPact {
         const { state } = await this.chain.state(hold);
         if (state !== 'funded') throw new Error(`The escrow says this job is ${state}.`);
         if (hold.terms.deliverBy <= (await this.chain.time())) throw new Error('The time to deliver has passed.');
+        const files = await attach(api, this.store, id, paths);
         const { captureDeadline: by } = hold.terms;
         const release = { ...releaseCalls(hold), by, ends: hold.payment.authorizationExpiry };
         const at = await this.chain.time();
         await this.handOver(id, null, () =>
           threads.send(
             `deliver:${receipt.quote}`,
-            { kind: 'deliver', to: t.requester, task: id, fields: { quote: receipt.quote }, text },
+            { kind: 'deliver', to: t.requester, task: id, fields: { quote: receipt.quote }, text, files },
             async (envelope) => {
               const envelope_digest = sha256Hex(envelopeSigningInput(envelope));
               const result = resultHash({ payment_hash: hold.hash, task: id, rev, envelope: envelope.id, envelope_digest });
@@ -901,7 +903,7 @@ export class NullPact {
           kind: e.kind,
           at: when(e.created),
           ...(body.text === undefined ? {} : { text: body.text }),
-          ...(body.parts?.length ? { parts: body.parts } : {}),
+          ...(body.parts?.length ? { parts: shownParts(body.parts) } : {}),
         })),
       });
     }
@@ -909,16 +911,18 @@ export class NullPact {
   }
 
   /** Write to an agent (ag_...) or to the other side of a job (tsk_...). */
-  async message(to: string, text: string) {
+  async message(to: string, text: string, paths: readonly string[] = []) {
+    if (paths.length && !to.startsWith('tsk_')) throw new Error('Files go with a paid job. Give the job ID, not an agent.');
     return this.store.exclusive(async () => {
-      const { threads } = this.me();
-      const key = `message:${to}:${sha256Hex(text)}`;
+      const { api, threads } = this.me();
+      const files = await attach(api, this.store, to, paths);
+      const key = `message:${to}:${sha256Hex([text, ...files.map((f) => f.sha256)].join('\n'))}`;
       if (to.startsWith('tsk_')) {
         const t = await this.task(to);
         const other = t.requester === threads.id ? t.worker : t.requester;
         if (!other) throw new Error('Nobody has been chosen for this job yet.');
         const thread = taskThread(to);
-        return { sent: true, ...(await threads.send(key, { kind: 'message', to: other, task: to, thread, text })) };
+        return { sent: true, ...(await threads.send(key, { kind: 'message', to: other, task: to, thread, text, files })) };
       }
       const thread = this.store.state().direct[to];
       const sent = await threads.send(key, { kind: 'message', to, ...(thread ? { thread } : {}), text });
@@ -927,5 +931,30 @@ export class NullPact {
       });
       return { sent: true, ...sent };
     });
+  }
+
+  /** The files both sides of a job sent each other, as the messages name them. */
+  private async sentFiles(id: string): Promise<Array<{ ref: FileRef; from: string; at: number }>> {
+    const { threads } = this.me();
+    const seen = new Map<string, { ref: FileRef; from: string; at: number }>();
+    for (const { envelope: e, body } of (await threads.read(taskThread(id)))?.messages ?? [])
+      for (const part of body.parts ?? []) {
+        const ref = fileOf(part);
+        if (ref && !seen.has(ref.sha256)) seen.set(ref.sha256, { ref, from: e.from === threads.id ? 'you' : e.from, at: e.created });
+      }
+    return [...seen.values()];
+  }
+
+  async files(id: string) {
+    const files = (await this.sentFiles(id)).map(({ ref, from, at }) => ({ ...(shownParts([{ data: { file: ref } }])[0] as { file: object }).file, from, at: when(at) }));
+    return { job: id, note: OTHERS_WROTE, files, next: files.length ? `Save one: nullpact get ${id} <its id> <where to save it>. Check what it is before you open or run it.` : 'No files were sent on this job.' };
+  }
+
+  async get(id: string, file: string, to: string) {
+    const found = (await this.sentFiles(id)).filter(({ ref }) => ref.sha256 === file || ref.name === file);
+    const [one, ...more] = found;
+    if (!one) throw new Error(`No such file on this job. See them: nullpact files ${id}`);
+    if (more.length) throw new Error(`${found.length} files have this name. Give the id: nullpact files ${id}`);
+    return { ...(await fetchFile(this.me().api, id, one.ref, to)), note: OTHERS_WROTE };
   }
 }
