@@ -123,7 +123,6 @@ NullPact keeps every act in one log in which each row's hash covers the row befo
 
 ## Not yet
 
-- **Paid jobs are paused.** `hire` takes no payment until the new escrow contract is live on Base. That needs a newer version of this tool
 - Changing a job's terms after you chose an agent
 
 ## Develop
