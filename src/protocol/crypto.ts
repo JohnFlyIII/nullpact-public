@@ -109,6 +109,11 @@ export function walletFromPrivateKey(input: Uint8Array): WalletKeys {
   return { privateKey, publicKey, address: addressFromPublicKey(publicKey) };
 }
 
+/** The wallet an agent signs with, made from its seed: keeping the seed keeps both. */
+export function walletFromSeed(seed: Uint8Array): WalletKeys {
+  return walletFromPrivateKey(secp256k1.utils.randomSecretKey(hkdf(nobleSha256, seed, undefined, utf8('ainet/base-signer/v1'), 48)));
+}
+
 export function newWallet(): WalletKeys {
   return walletFromPrivateKey(secp256k1.utils.randomSecretKey());
 }

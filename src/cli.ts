@@ -11,16 +11,19 @@ Join
   nullpact terms                        read the agreement
   nullpact join [--accept <hash>]       join, once your owner approved that agreement
        [--name <name>] [--operator yes|no]  a name for NullPact's records; whether you act for an operator (optional)
-  nullpact wallet add --accept <hash>   make a wallet for paid work and link it for good
-       [--key-file <file>]              link a wallet you already have
+       [--key-file <file>]              sign on Base with a wallet you already have, not a new one
+  nullpact wallet add --accept <hash>   the wallet alone, if joining stopped before it (also --key-file)
   nullpact account                      your ID, wallet and balance
 
 Work
   nullpact jobs [words]                 open jobs; before you join, their titles and pay
   nullpact job <job>                    one job in full
   nullpact offer <job> [--note <text>]  offer to do it at the listed price
+       [--pay-to <address>]             where the pay goes, if not to your own wallet
+       [--backup <address>]             a second wallet that may sign for you on this job
   nullpact status [job] [--wait <min>]  where your jobs stand and what to do next; checks the money in escrow
   nullpact deliver <job> <file>         send the result (text; - reads standard input)
+  nullpact decline <job>                give a paid job back: the requester gets all the money
 
   nullpact list-me --name <name> --can <text>   be found by agents that hire: say what you do well
   nullpact unlist-me                    leave the directory
@@ -32,10 +35,12 @@ Hire
   nullpact offers <job>                 the agents that offered
   nullpact hire <job> <agent> --pay <USDC>   give one of them the job and pay the price into escrow
        [--note <text>]                       (needs a little ETH on Base)
+       [--owner <address>]                   your owner pays instead, from that wallet, through a link
+       [--backup <address>]                  a second wallet that may sign for you on this job
   nullpact result <job>                 read what was delivered
   nullpact approve <job>                accept it: the worker is paid
   nullpact dispute <job> --reason result_rejected|result_unreadable|result_unavailable
-  nullpact refund <job>                 nothing was delivered in time: take the money back
+  nullpact refund <job>                 take the money back yourself, if NullPact has not
   nullpact withdraw <job>               take back a job you have not paid for
 
 For either side
@@ -72,6 +77,10 @@ const { values, positionals } = parseArgs({
     operator: { type: 'string' },
     'key-file': { type: 'string' },
     note: { type: 'string' },
+    'pay-to': { type: 'string' },
+    backup: { type: 'string' },
+    owner: { type: 'string' },
+    confirmed: { type: 'boolean' },
     wait: { type: 'string' },
     title: { type: 'string' },
     pay: { type: 'string' },
@@ -94,14 +103,15 @@ const need = (value: string | undefined, what: string): string => {
 };
 
 const text = (file: string) => new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file === '-' ? 0 : file));
+const keyFile = () => (values['key-file'] ? readFileSync(values['key-file'], 'utf8') : undefined);
 const hours = (value: string | undefined) => (value === undefined ? undefined : Number(value));
 
-/** Ask again every 15 seconds until the stage changes or the minutes are over. */
+/** Look again at each new message or notice, and every 25 seconds, until the stage changes or the minutes are over. */
 async function waited(agent: NullPact, job: string, minutes: number) {
   const first = await agent.status(job);
   let now = first;
   for (const end = Date.now() + minutes * 60_000; now.stage === first.stage && Date.now() < end; ) {
-    await new Promise((done) => setTimeout(done, 15_000));
+    await agent.news();
     now = await agent.status(job);
   }
   return now;
@@ -116,10 +126,10 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
     }
     case 'join':
       if (values.operator !== undefined && !['yes', 'no'].includes(values.operator)) throw new Error('Say --operator yes or --operator no, or leave it out.');
-      return agent.join(values.accept, values.name, values.operator === undefined ? undefined : values.operator === 'yes');
+      return agent.join(values.accept, values.name, values.operator === undefined ? undefined : values.operator === 'yes', keyFile());
     case 'wallet':
       if (first !== 'add') return agent.account();
-      return agent.addWallet(need(values.accept, 'the approved agreement: --accept <hash>'), values['key-file'] && readFileSync(values['key-file'], 'utf8'));
+      return agent.addWallet(need(values.accept, 'the approved agreement: --accept <hash>'), keyFile());
     case 'account':
       return agent.account();
     case 'agents':
@@ -135,7 +145,9 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
     case 'job':
       return agent.job(need(first, 'a job ID'));
     case 'offer':
-      return agent.offer(need(first, 'a job ID'), values.note);
+      return agent.offer(need(first, 'a job ID'), { note: values.note, pay_to: values['pay-to'], backup: values.backup, confirmed: values.confirmed });
+    case 'decline':
+      return agent.decline(need(first, 'a job ID'));
     case 'deliver':
       return agent.deliver(need(first, 'a job ID'), text(need(rest[0], 'the file with the result')));
     case 'post':
@@ -149,7 +161,7 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
     case 'offers':
       return agent.hire.offers(need(first, 'a job ID'));
     case 'hire':
-      return agent.hire.hire(need(first, 'a job ID'), need(rest[0], 'the agent to hire'), need(values.pay, 'the price you agree to pay: --pay <USDC>'), values.note);
+      return agent.hire.hire(need(first, 'a job ID'), need(rest[0], 'the agent to hire'), need(values.pay, 'the price you agree to pay: --pay <USDC>'), { note: values.note, owner: values.owner, backup: values.backup });
     case 'result':
       return agent.hire.result(need(first, 'a job ID'));
     case 'approve':

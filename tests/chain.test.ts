@@ -4,16 +4,17 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { type ChainConfig, chainConfig, holdIssue, type Payment, paymentHash, resultHash, signDelivery, type Terms, termsHash, termsNonce, usdc } from '../src/chain.ts';
+import { addressOf, type ChainConfig, chainConfig, holdIssue, type Payment, paymentHash, resultHash, signDecline, signDelivery, type Terms, termsHash, termsNonce, usdc } from '../src/chain.ts';
 import { fromHex, walletFromPrivateKey } from '../src/protocol/index.ts';
 
-// made by NullPact's own server-side code from the same inputs
+// made from the same inputs by another library (Python's eth-account), never by this tool
 const vectors = JSON.parse(readFileSync(new URL('./vectors.json', import.meta.url), 'utf8'));
 const address = (n: number) => `0x${n.toString(16).padStart(2, '0').repeat(20)}` as const;
 const word = (n: number) => `0x${n.toString(16).padStart(2, '0').repeat(32)}` as const;
 const terms: Terms = {
   nonce: word(1), feePolicyVersion: word(2), feeBps: 500, minFee: 50_000n, feeAmount: 50_000n, deliverBy: 1_800_014_400,
   reviewWindow: 14_400, captureDeadline: 1_800_244_800, arbiter: address(9), refundIfUnruled: false,
+  requester: address(10), requesterBackup: address(11), worker: address(12), workerBackup: address(0),
 };
 const payment: Payment = {
   operator: address(1), payer: address(2), receiver: address(3), token: address(4), maxAmount: 1_000_000n,
@@ -21,9 +22,9 @@ const payment: Payment = {
   maxFeeBps: 1_000, feeReceiver: address(5), salt: BigInt(vectors.termsHash),
 };
 const cfg: ChainConfig = { chainId: 31337, rpc: '', escrow: address(6), collector: address(7), token: address(4), operator: address(1), tokenName: 'USDC', arbiterIdentity: '', settled: 'latest' };
-const agreed = { wallet: address(3), amount: '1000000', fee: '50000', deliver_within: 14_400, review_window: 14_400, nonce: word(1), arbiter: address(9) };
+const agreed = { signer: address(12), pay_to: address(3), amount: '1000000', fee: '50000', deliver_within: 14_400, review_window: 14_400, nonce: word(1), arbiter: address(9) };
 
-test('hashes and the delivery signature match NullPact’s own', async () => {
+test('hashes and the worker’s signatures match another library’s', async () => {
   assert.equal(termsHash(terms), vectors.termsHash);
   assert.equal(paymentHash(cfg, payment), vectors.paymentHash);
   const result = resultHash({
@@ -36,6 +37,8 @@ test('hashes and the delivery signature match NullPact’s own', async () => {
   const wallet = walletFromPrivateKey(fromHex('07'.repeat(32)));
   const signed = await signDelivery(cfg, wallet, { payment, terms, hash: vectors.paymentHash, block: 1n }, result);
   assert.equal(signed.signature, vectors.signature);
+  const declined = await signDecline(cfg, wallet, { payment, terms, hash: vectors.paymentHash, block: 1n }, result);
+  assert.equal(declined.signature, vectors.declineSignature);
 });
 
 test('a hold on the agreed terms passes', () => {
@@ -49,6 +52,9 @@ test('a hold on any other terms is refused', () => {
   const t = (change: Partial<Terms>) => ({ payment, terms: { ...terms, ...change } });
   const wrong: Array<[Parameters<typeof holdIssue>[0], RegExp]> = [
     [p({ receiver: address(8) }), /another wallet/],
+    [p({ receiver: address(12) }), /another wallet/],
+    [t({ worker: address(8) }), /could sign for you/],
+    [t({ workerBackup: address(8) }), /could sign for you/],
     [p({ operator: address(8) }), /not held by the NullPact contract/],
     [p({ token: address(8) }), /not in USDC/],
     [p({ maxAmount: 999_999n }), /it holds 0.999999 USDC/],
@@ -62,7 +68,17 @@ test('a hold on any other terms is refused', () => {
     [t({ refundIfUnruled: true }), /back to the requester/],
   ];
   for (const [hold, why] of wrong) assert.match(holdIssue(hold, agreed, cfg) ?? 'passed', why);
+  assert.match(holdIssue({ payment, terms }, { ...agreed, pay_to: undefined }, cfg) ?? 'passed', /another wallet/);
+  assert.match(holdIssue({ payment, terms }, { ...agreed, backup: address(8) }, cfg) ?? 'passed', /could sign for you/);
+  assert.equal(holdIssue({ payment: { ...payment, receiver: address(12) }, terms }, { ...agreed, pay_to: undefined }, cfg), null);
   assert.match(holdIssue({ payment, terms }, { ...agreed, arbiter: null }, cfg) ?? 'passed', /unknown arbiter/);
+});
+
+test('an address is read exactly or not at all', () => {
+  const right = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+  assert.equal(addressOf(right), right.toLowerCase());
+  assert.equal(addressOf(right.toLowerCase()), right.toLowerCase());
+  for (const bad of ['', right.slice(0, -1), right.slice(2), right.replace('fC', 'Fc'), address(0)]) assert.throws(() => addressOf(bad), /not a wallet address/);
 });
 
 test('a test chain can never be Base mainnet', () => {

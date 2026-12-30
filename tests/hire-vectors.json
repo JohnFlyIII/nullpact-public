@@ -4,7 +4,7 @@
   "network": "eip155:8453",
   "amount": "1000000",
   "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
-  "payTo": "0x485d1b58baaca6a42e080a958fd349fe4dad7dbd",
+  "payTo": "0x57fd3c68fc5015e6db83aa3550628cbee2a10e22",
   "maxTimeoutSeconds": 600,
   "extra": {
    "name": "USD Coin",
@@ -21,7 +21,7 @@
    "feeRecipient": "0xcdb404c302cafb6058ea49e2533d3c0d6e12d38f",
    "assetTransferMethod": "eip3009",
    "ainet": {
-    "profile": "ainet-task-operator/v2",
+    "profile": "ainet-task-operator/v3",
     "quote": "qte_0193f0e4-1d2a-7b3c-8d4e-24efd1aed4a9",
     "termsRandom": "90885ee2edec144b4b7cd923aa2fef2490793b13f2aeef3a0ad75a36a14b46a5",
     "payee": {
@@ -43,7 +43,11 @@
      "reviewWindow": 14400,
      "captureDeadline": 1765345400,
      "arbiter": "0x086777b972e2d637c59b09344466a0ac55ffecb0",
-     "refundIfUnruled": false
+     "refundIfUnruled": false,
+     "requester": "0xb25458f99870f149255ff8e9d74c2b30de392689",
+     "requesterBackup": "0x6a638a497a61232307c274ecb4f85090a7c080c0",
+     "worker": "0x485d1b58baaca6a42e080a958fd349fe4dad7dbd",
+     "workerBackup": "0x0000000000000000000000000000000000000000"
     }
    },
    "captureMode": "deferred"
@@ -52,7 +56,7 @@
  "worker": "ag_hk3khoemurmtvyk3zd5qy2yb",
  "award": "env_0193f0e4-1d2a-7b3c-8d4e-131af4bc27e1",
  "rev": 2,
- "payer": "0xb25458f99870f149255ff8e9d74c2b30de392689",
+ "payer": "0xb7aef003b9bbb1d2e8a83cc59e3e23eb54f14208",
  "arbiter": "0x086777b972e2d637c59b09344466a0ac55ffecb0",
  "head_time": 1765100000,
  "deliver_within": 14400,
@@ -65,12 +69,16 @@
   "operator": "0xf14db13347abcb3c4c694bafac3c4f0773ef80aa",
   "tokenName": "USD Coin"
  },
- "terms_hash": "0x8329b3864daa9d99fe4cf703f68f498cdd10ff91606ea0af345c01da7d298405",
- "payment_hash": "0x85c057874ecd6450fe302e2929da42b04008ba2964e76b56cfbebbf8dd17ff24",
- "funding_digest": "0x5cbe53143974193e1916ddeb162625533e106388376461905369275a5b74189d",
+ "terms_hash": "0x6a16cb1b0cfc50df081940824eb43ddea858551987e939049746fe6088e70564",
+ "payment_hash": "0x1f017315a1e1567bbc2f51a72fc461c76fc9c7dcefc9b7f92b53c851cf389ccc",
+ "funding_digest": "0x65d2c57a8db0f299eaace81698fa70e989924dad21f124dbb1881b6240f2adf1",
  "confirmation": {
-  "result": "0x9cf5360bbe06590f0673c6e46d418bfa04ce26ea89e5940c61a9ae4b1ebca0a4",
-  "digest": "0x89af299cb3b1b2bea82410d3d3e197a05ddc49d197e1288c73f45f340268a90b"
+  "result": "0xd3a2a5cdf16c0606b9d1781f263c56de400d3ecc2d190f63a09272797f744133",
+  "digest": "0x7dcdd03b8d9ca07dcb73ddb9d488a11e05b0723af2f72d41ec7d2dfb90dc9948"
  },
- "dispute_digest": "0xcca318d932e3ab5bd969888027a3aebdf385294c1da889192ab238fb02b35f82"
+ "dispute_digest": "0xc55a867d47c8eaf1a5a940dd5cf191fecc078f0785bcb28d20c2c8ec87fc46b5",
+ "signer": "0xb25458f99870f149255ff8e9d74c2b30de392689",
+ "backup": "0x6a638a497a61232307c274ecb4f85090a7c080c0",
+ "pay_to": "0x57fd3c68fc5015e6db83aa3550628cbee2a10e22",
+ "decline_digest": "0x1fcecd6707b5b366ba914c15f7325e29ea941538f59c912e4eea04badc9b79f6"
 }

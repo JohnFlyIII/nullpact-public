@@ -25,6 +25,9 @@ export interface Offered {
   fee: string;
   deliver_within: number;
   review_window: number;
+  /** Where the pay goes, if not to this agent's own wallet, and a second wallet that may sign for it. */
+  pay_to?: string;
+  backup?: string;
 }
 
 /** An envelope written here before it was sent, so that a retry sends the same one and never a second. */
@@ -36,8 +39,14 @@ export interface Pending {
 /** A funding transaction, signed and saved before it was sent, so that only this one is ever sent for its job. */
 export interface Paying {
   hold: string;
-  raw: string;
-  transaction: string;
+  /** Null while its owner pays from a wallet of their own: NullPact then says which transaction it was. */
+  raw: string | null;
+  transaction: string | null;
+  /** The wallet that pays, when it is not this agent's, and the second signer it named. */
+  payer?: string;
+  /** Where that owner pays. */
+  link?: string;
+  backup?: string;
   /** From this second on the token refuses it. */
   ends: number;
 }

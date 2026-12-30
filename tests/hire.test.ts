@@ -6,13 +6,14 @@ import { type Agreed, Chain, feeFor, type HoldState, microUsdc, PaymentRequest, 
 import { Api, explain } from '../src/api.ts';
 import { due, type Handed } from '../src/fallback.ts';
 import { answerText, forTools } from '../src/mcp.ts';
-import { newWallet } from '../src/protocol/index.ts';
+import { payLink } from '../src/hire.ts';
+import { fromB64u, newWallet, walletFromSeed } from '../src/protocol/index.ts';
 
 // one funded job of NullPact's published test vectors (vectors/profile.json, chain 8453)
 const v = JSON.parse(readFileSync(new URL('./hire-vectors.json', import.meta.url), 'utf8'));
 const cfg = { ...v.cfg, rpc: '', arbiterIdentity: '', settled: 'finalized' as const };
 const agreed: Agreed = {
-  payer: v.payer, worker: v.worker, award: v.award, rev: v.rev, amount: '1000000', fee: '50000',
+  signer: v.signer, backup: v.backup, pay_to: v.pay_to, worker: v.worker, award: v.award, rev: v.rev, amount: '1000000', fee: '50000',
   deliver_within: v.deliver_within, review_window: v.review_window, arbiter: v.arbiter,
 };
 const quote = () => PaymentRequest.parse(structuredClone(v.requirements));
@@ -40,7 +41,11 @@ test('a payment request on any other terms is refused', () => {
     [(q) => { q.extra.name = 'USDC'; }, /not in USDC/],
     [(q) => { q.extra.captureAuthorizer = other; }, /another contract/],
     [(q) => { q.extra.authCaptureEscrow = other; }, /another contract/],
-    [(q) => { q.payTo = other; }, /never named that wallet/],
+    [(q) => { q.payTo = other; }, /another wallet than the offer names/],
+    [(q) => { q.extra.ainet.terms.worker = other; }, /never named that wallet/],
+    [(q) => { q.extra.ainet.terms.workerBackup = other; }, /second signer for the worker/],
+    [(q) => { q.extra.ainet.terms.requester = other; }, /could sign for you/],
+    [(q) => { q.extra.ainet.terms.requesterBackup = other; }, /could sign for you/],
     [(q) => { q.amount = '1000001'; }, /not the agreed/],
     [(q) => { q.extra.ainet.quote = 'qte_0193f0e4-1d2a-7b3c-8d4e-24efd1aed4aa'; }, /another award/],
     [(q) => { q.extra.ainet.termsRandom = '00'.repeat(32); }, /another award/],
@@ -68,7 +73,11 @@ test('a payment request on any other terms is refused', () => {
   }
   const mine: Array<[Partial<Agreed>, RegExp]> = [
     [{ worker: 'ag_aaaaaaaaaaaaaaaaaaaaaaaa' }, /another agent/],
-    [{ payer: v.requirements.payTo }, /your own wallet/],
+    [{ signer: other }, /could sign for you/],
+    [{ backup: undefined }, /could sign for you/],
+    [{ pay_to: undefined }, /another wallet than the offer names/],
+    [{ pay_to: other }, /another wallet than the offer names/],
+    [{ worker_backup: other }, /second signer for the worker/],
     [{ award: 'env_0193f0e4-1d2a-7b3c-8d4e-131af4bc27e2' }, /another award/],
     [{ rev: 1 }, /another award/],
     [{ fee: '49999' }, /more than/],
@@ -102,6 +111,8 @@ test('a price is read exactly or not at all', () => {
 
 test('an MCP answer names tools, never commands', () => {
   const id = 'tsk_01a26f46-2e00-7000-8000-000000000001';
+  assert.equal(forTools(`For a new one: nullpact hire ${id} ag_1 --pay 5.00 --owner ${other}`), `For a new one: the hire tool on ${id} with agent ag_1 and pay "5.00" and owner ${other}`);
+  assert.equal(forTools(`Give it back: nullpact decline ${id}`), `Give it back: the decline tool on ${id}`);
   assert.equal(forTools(`Hire one: nullpact hire ${id} <agent> --pay 5.00`), `Hire one: the hire tool on ${id} with agent <agent> and pay "5.00"`);
   assert.equal(forTools(`Do the work, then: nullpact deliver ${id} <file>`), `Do the work, then: the deliver tool on ${id}`);
   assert.equal(forTools(`nullpact approve ${id}. If it is not: nullpact dispute ${id} --reason result_rejected.`), `the approve tool on ${id}. If it is not: the dispute tool on ${id} with reason result_rejected.`);
@@ -147,6 +158,10 @@ test('an agent sends its own act once NullPact is late, and its pay once a time 
   assert.deepEqual(from(answer, 'delivered', 20_000, 1_000), ['dispute', '0x00', 1_900, 20_000]);
   assert.equal(from(answer, 'delivered', 20_000, 20_000), null);
   assert.equal(from(answer, 'disputed', 20_000, 1_000), null);
+  // a job may be given back for as long as the escrow holds the money
+  const decline = { ...answer, act: 'decline' as const };
+  for (const live of ['funded', 'delivered', 'disputed'] as const) assert.deepEqual(from(decline, live, 20_000, 1_000), ['decline', '0x00', 1_900, 20_000]);
+  for (const over of ['declined', 'released', 'none'] as const) assert.equal(from(decline, over, 20_000, 1_000), null);
   const ruling = { ...answer, act: 'ruling' as const, taken: false };
   assert.deepEqual(from(ruling, 'disputed', 20_000, 1_000), ['ruling', '0x00', 1_000, 20_000]);
   assert.equal(from(ruling, 'disputed', 20_000, 20_000), null);
@@ -154,6 +169,22 @@ test('an agent sends its own act once NullPact is late, and its pay once a time 
   // as the contract's feeFor: rounded up, at least the minimum, never more than the share
   const rate = { feeBps: 500, minFee: 20_000n };
   assert.deepEqual([0n, 10_000n, 100_000n, 1_000_001n].map((w) => feeFor(w, rate)), [0n, 10_000n, 20_000n, 50_001n]);
+});
+
+test('an owner’s payment link carries the whole payment where no server sees it', () => {
+  const { payment, terms } = paymentFor(quote(), v.payer, cfg);
+  const link = new URL(payLink(8453, 'tsk_1', payment, terms));
+  assert.equal(link.origin + link.pathname + link.search, 'https://nullpact.com/pay');
+  const told = JSON.parse(new TextDecoder().decode(fromB64u(link.hash.slice(1))));
+  assert.deepEqual([told.v, told.chain, told.job], [1, 8453, 'tsk_1']);
+  assert.equal(paymentHash(cfg, { ...told.payment, maxAmount: BigInt(told.payment.maxAmount), salt: BigInt(told.payment.salt) }), v.payment_hash);
+  assert.equal(termsHash({ ...told.terms, minFee: BigInt(told.terms.minFee), feeAmount: BigInt(told.terms.feeAmount) }), v.terms_hash);
+});
+
+test('an agent’s wallet comes from its seed, always the same one', () => {
+  const [a, b] = [new Uint8Array(32).fill(1), new Uint8Array(32).fill(2)];
+  assert.equal(walletFromSeed(a).address, walletFromSeed(a).address);
+  assert.notEqual(walletFromSeed(a).address, walletFromSeed(b).address);
 });
 
 test('money in escrow that NullPact does not show is never forgotten', () => {

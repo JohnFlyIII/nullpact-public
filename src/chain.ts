@@ -14,6 +14,7 @@ import {
   type Hex,
   hashStruct,
   http,
+  isAddress,
   keccak256,
   type PublicClient,
   parseAbi,
@@ -78,7 +79,7 @@ const NOBODY: Address = `0x${'00'.repeat(20)}`;
 const PAYMENT =
   '(address operator,address payer,address receiver,address token,uint120 maxAmount,uint48 preApprovalExpiry,uint48 authorizationExpiry,uint48 refundExpiry,uint16 minFeeBps,uint16 maxFeeBps,address feeReceiver,uint256 salt)';
 const TERMS =
-  '(bytes32 nonce,bytes32 feePolicyVersion,uint16 feeBps,uint120 minFee,uint120 feeAmount,uint48 deliverBy,uint48 reviewWindow,uint48 captureDeadline,address arbiter,bool refundIfUnruled)';
+  '(bytes32 nonce,bytes32 feePolicyVersion,uint16 feeBps,uint120 minFee,uint120 feeAmount,uint48 deliverBy,uint48 reviewWindow,uint48 captureDeadline,address arbiter,bool refundIfUnruled,address requester,address requesterBackup,address worker,address workerBackup)';
 const abi = parseAbi([
   'function paymentState(bytes32) view returns (bool hasCollectedPayment, uint120 capturableAmount, uint120 refundableAmount)',
   'function holds(bytes32) view returns (uint8 state, uint48 deadline, bytes32 resultHash)',
@@ -88,8 +89,9 @@ const abi = parseAbi([
   `function fund(${PAYMENT} payment, ${TERMS} terms, bytes requesterAuthorization)`,
   `function refund(${PAYMENT} payment, ${TERMS} terms)`,
   `function reclaim(${PAYMENT} paymentInfo)`,
-  `function deliver(${PAYMENT} payment, ${TERMS} terms, bytes32 resultHash, bytes workerSignature)`,
-  `function confirm(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount, bytes requesterSignature)`,
+  `function deliver(${PAYMENT} payment, ${TERMS} terms, bytes32 resultHash, address signer, bytes workerSignature)`,
+  `function decline(${PAYMENT} payment, ${TERMS} terms, bytes32 resultHash, address signer, bytes workerSignature)`,
+  `function confirm(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount, address signer, bytes requesterSignature)`,
   `function dispute(${PAYMENT} payment, ${TERMS} terms, address party, bytes32 reason, bytes partySignature)`,
   `function rule(${PAYMENT} payment, ${TERMS} terms, uint256 workerShare, uint256 feeAmount, bytes arbiterSignature)`,
   `function releaseAfterReview(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount)`,
@@ -107,6 +109,10 @@ const TERMS_TYPES = {
     { name: 'captureDeadline', type: 'uint48' },
     { name: 'arbiter', type: 'address' },
     { name: 'refundIfUnruled', type: 'bool' },
+    { name: 'requester', type: 'address' },
+    { name: 'requesterBackup', type: 'address' },
+    { name: 'worker', type: 'address' },
+    { name: 'workerBackup', type: 'address' },
   ],
 } as const;
 
@@ -135,6 +141,11 @@ export interface Terms {
   captureDeadline: number;
   arbiter: Address;
   refundIfUnruled: boolean;
+  /** Whose signature decides for each side, and an optional second one; the zero address for none. */
+  requester: Address;
+  requesterBackup: Address;
+  worker: Address;
+  workerBackup: Address;
 }
 export interface Hold {
   payment: Payment;
@@ -159,13 +170,13 @@ export const termsNonce = (s: { award: string; rev: number; quote: string; rando
 export const resultHash = (s: { payment_hash: string; task: string; rev: number; envelope: string; envelope_digest: string }): Hex =>
   `0x${sha256Hex(`ainet/delivery/v1\n${canonicalize(s)}`)}`;
 
-export const PROFILE = 'ainet-task-operator/v2';
+export const PROFILE = 'ainet-task-operator/v3';
 const accountOf = (wallet: WalletKeys) => privateKeyToAccount(`0x${toHex(wallet.privateKey)}`);
 
 /** A statement about one hold, signed by a party. NullPact puts it on the chain and pays the gas. */
 async function statement(cfg: ChainConfig, wallet: WalletKeys, type: string, second: string, hash: Hex, value: Hex, shown: string = value) {
   const signature = await accountOf(wallet).signTypedData({
-    domain: { name: 'TaskOperator', version: '2', chainId: cfg.chainId, verifyingContract: cfg.operator },
+    domain: { name: 'TaskOperator', version: '3', chainId: cfg.chainId, verifyingContract: cfg.operator },
     types: { [type]: [{ name: 'paymentHash', type: 'bytes32' }, { name: second, type: 'bytes32' }] },
     primaryType: type,
     message: { paymentHash: hash, [second]: value },
@@ -177,6 +188,10 @@ async function statement(cfg: ChainConfig, wallet: WalletKeys, type: string, sec
 /** The worker says that it delivered. It can move no money. */
 export const signDelivery = (cfg: ChainConfig, wallet: WalletKeys, hold: Hold, result: Hex) =>
   statement(cfg, wallet, 'Delivery', 'resultHash', hold.hash, result);
+
+/** The worker gives the job back: the requester gets everything. `result` is the delivery on Base, or zeros. */
+export const signDecline = (cfg: ChainConfig, wallet: WalletKeys, hold: Hold, result: Hex) =>
+  statement(cfg, wallet, 'Decline', 'resultHash', hold.hash, result);
 
 /** The requester accepts the delivery recorded as `result`. It pays the worker. */
 export const signConfirmation = (cfg: ChainConfig, wallet: WalletKeys, hash: Hex, result: Hex) =>
@@ -192,11 +207,13 @@ export const signDispute = (cfg: ChainConfig, wallet: WalletKeys, hash: Hex, rea
 type Held = Pick<Hold, 'payment' | 'terms'>;
 /** The same acts as calls to the contract, which takes them from anyone: for when NullPact does not send them. */
 export const deliverCall = ({ payment, terms }: Held, result: Hex, signature: Hex): Hex =>
-  encodeFunctionData({ abi, functionName: 'deliver', args: [payment, terms, result, signature] });
+  encodeFunctionData({ abi, functionName: 'deliver', args: [payment, terms, result, terms.worker, signature] });
+export const declineCall = ({ payment, terms }: Held, result: Hex, signature: Hex): Hex =>
+  encodeFunctionData({ abi, functionName: 'decline', args: [payment, terms, result, terms.worker, signature] });
 export const confirmCall = ({ payment, terms }: Held, signature: Hex): Hex =>
-  encodeFunctionData({ abi, functionName: 'confirm', args: [payment, terms, terms.feeAmount, signature] });
+  encodeFunctionData({ abi, functionName: 'confirm', args: [payment, terms, terms.feeAmount, terms.requester, signature] });
 export const disputeCall = ({ payment, terms }: Held, reason: DisputeReason, signature: Hex): Hex =>
-  encodeFunctionData({ abi, functionName: 'dispute', args: [payment, terms, payment.payer, stringToHex(reason, { size: 32 }), signature] });
+  encodeFunctionData({ abi, functionName: 'dispute', args: [payment, terms, terms.requester, stringToHex(reason, { size: 32 }), signature] });
 /** The arbiter's signed ruling: the worker gets `share`, less the fee on it, and the requester the rest. */
 export const ruleCall = ({ payment, terms }: Held, share: bigint, signature: Hex): Hex =>
   encodeFunctionData({ abi, functionName: 'rule', args: [payment, terms, share, feeFor(share, terms), signature] });
@@ -241,6 +258,7 @@ export const signFunding = (cfg: ChainConfig, wallet: WalletKeys, payment: Payme
 
 export const HOLD_STATES = [
   'none', 'funded', 'delivered', 'disputed', 'confirmed', 'cancelled', 'split_agreed', 'ruled', 'released', 'released_unruled', 'refunded',
+  'declined',
 ] as const;
 export type HoldState = (typeof HOLD_STATES)[number];
 
@@ -298,6 +316,11 @@ export class Chain {
     return way === 'refund'
       ? this.sign(wallet, this.cfg.operator, encodeFunctionData({ abi, functionName: 'refund', args: [payment, terms] }))
       : this.sign(wallet, this.cfg.escrow, encodeFunctionData({ abi, functionName: 'reclaim', args: [payment] }));
+  }
+
+  /** The escrow's own way back for the wallet that paid, for its owner to send. */
+  reclaimCall({ payment }: Hold): { to: Address; data: Hex } {
+    return { to: this.cfg.escrow, data: encodeFunctionData({ abi, functionName: 'reclaim', args: [payment] }) };
   }
 
   /** A call of the contract, signed but not sent. */
@@ -368,10 +391,11 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** Why a funded hold is not the job this worker agreed to, or null. No I/O: every rule about the money is here. */
 export function holdIssue(
   { payment: p, terms: t }: Pick<Hold, 'payment' | 'terms'>,
-  agreed: { wallet: string; amount: string; fee: string; deliver_within: number; review_window: number; nonce: string; arbiter: string | null },
+  agreed: { signer: string; pay_to?: string | undefined; backup?: string | undefined; amount: string; fee: string; deliver_within: number; review_window: number; nonce: string; arbiter: string | null },
   cfg: Pick<ChainConfig, 'operator' | 'token'>,
 ): string | null {
-  if (!same(p.receiver, agreed.wallet)) return 'it pays another wallet';
+  if (!same(p.receiver, agreed.pay_to ?? agreed.signer)) return 'it pays another wallet';
+  if (!same(t.worker, agreed.signer) || !same(t.workerBackup, agreed.backup ?? NOBODY)) return 'another wallet could sign for you';
   if (!same(p.operator, cfg.operator)) return 'it is not held by the NullPact contract';
   if (!same(p.token, cfg.token)) return 'it is not in USDC';
   if (!same(t.nonce, agreed.nonce)) return 'it was funded for another award or other terms';
@@ -387,7 +411,7 @@ export function holdIssue(
   return null;
 }
 
-/** How the requester gets its money back now, or why it cannot. No I/O. Nobody else sends a refund for it. */
+/** How the requester gets its money back now, or why it cannot. No I/O. */
 export function returnWay({ payment, terms }: Pick<Hold, 'payment' | 'terms'>, state: HoldState, held: bigint, now: number): 'refund' | 'reclaim' | { no: string } {
   if (held === 0n) return { no: `The escrow holds nothing for this job any more (${state}).` };
   // from here on only the requester can move the money, whatever state the job is in
@@ -407,7 +431,12 @@ export function unseenNext(id: string, hold: Pick<Hold, 'payment' | 'terms'>, st
 
 /** What a job must cost and allow, from this requester's own signed award. */
 export interface Agreed {
-  payer: string;
+  /** This agent's own wallet, which signs for it, and a second one if it named any. */
+  signer: string;
+  backup?: string | undefined;
+  /** What the chosen offer named: where the pay goes, and the worker's second signer. */
+  pay_to?: string | undefined;
+  worker_backup?: string | undefined;
   worker: string;
   award: string;
   rev: number;
@@ -459,6 +488,10 @@ export const PaymentRequest = z.object({
         captureDeadline: Time,
         arbiter: Wallet,
         refundIfUnruled: z.boolean(),
+        requester: Wallet,
+        requesterBackup: Wallet,
+        worker: Wallet,
+        workerBackup: Wallet,
       }),
     }),
   }),
@@ -473,9 +506,11 @@ export function quoteIssue(q: PaymentRequest, agreed: Agreed, cfg: Omit<ChainCon
   if (!same(q.extra.captureAuthorizer, cfg.operator) || !same(q.extra.authCaptureEscrow, cfg.escrow)) return 'it pays into another contract';
   const key = fromB64u(payee.identity_key);
   if (identityIdFromKey(key) !== agreed.worker) return 'it pays another agent than the one you chose';
-  const proof = popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: q.payTo.toLowerCase() });
+  const proof = popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: t.worker.toLowerCase() });
   if (!ed25519Verify(fromB64u(payee.identity_pop), proof, key)) return 'the worker never named that wallet as its own';
-  if (same(q.payTo, agreed.payer)) return 'it pays your own wallet';
+  if (!same(q.payTo, agreed.pay_to ?? t.worker)) return 'it pays another wallet than the offer names';
+  if (!same(t.workerBackup, agreed.worker_backup ?? NOBODY)) return 'its second signer for the worker is not the one the offer names';
+  if (!same(t.requester, agreed.signer) || !same(t.requesterBackup, agreed.backup ?? NOBODY)) return 'another wallet could sign for you';
   if (q.amount !== agreed.amount) return `it asks for ${usdc(BigInt(q.amount))} USDC, not the agreed ${usdc(BigInt(agreed.amount))}`;
   if (t.nonce !== termsNonce({ award: agreed.award, rev: agreed.rev, quote, random: termsRandom })) return 'it is for another award or other terms';
   const amount = BigInt(q.amount);
@@ -504,6 +539,10 @@ export function paymentFor(q: PaymentRequest, payer: string, cfg: Pick<ChainConf
     minFee: BigInt(t.minFee),
     feeAmount: BigInt(t.feeAmount),
     arbiter: getAddress(t.arbiter),
+    requester: getAddress(t.requester),
+    requesterBackup: getAddress(t.requesterBackup),
+    worker: getAddress(t.worker),
+    workerBackup: getAddress(t.workerBackup),
   };
   const payment: Payment = {
     operator: cfg.operator,
@@ -520,6 +559,12 @@ export function paymentFor(q: PaymentRequest, payer: string, cfg: Pick<ChainConf
     salt: BigInt(termsHash(terms)),
   };
   return { payment, terms };
+}
+
+/** An address as its owner wrote it, or an error: money sent to a mistyped one is lost. */
+export function addressOf(text: string): string {
+  if (!isAddress(text) || same(text, NOBODY)) throw new Error(`${text} is not a wallet address. Copy it again, and check every character.`);
+  return text.toLowerCase();
 }
 
 /** A decimal USDC amount as millionths; null when it is not one. */
