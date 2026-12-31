@@ -322,14 +322,25 @@ export class Hire {
     }
 
     if (paying.statement && !paying.raw) {
-      const arrived = async () => (await chain.held(paying.hold as Hex)).state !== 'none';
-      if (!(await arrived())) {
+      if ((await chain.held(paying.hold as Hex)).state === 'none') {
         if (paying.ends <= (await chain.time())) throw new Error('NullPact did not send the payment in time, and nothing was paid. Run this again in 30 minutes.');
-        if (!(await this.handFunding(id, paying.statement))) throw new Error('NullPact does not send this payment now. Run this again in 30 minutes: you cannot pay twice.');
-        if (!(await chain.arrives(paying.hold as Hex)))
+        if (!(await this.handFunding(id, paying.statement))) {
+          // NullPact never took it, and will not now: this agent sends the same payment itself
+          const { hold, ends, quote, statement } = paying;
+          const { payment, terms } = this.requested(paying) ?? {};
+          if (!payment || !terms) throw new Error('NullPact does not send this payment now. Run this again in 30 minutes: you cannot pay twice.');
+          const { raw, hash } = await chain.signFund(wallet, payment, terms, statement.signature as Hex).catch((e: Error) => {
+            throw offline(e) ? e : new Error(`NullPact does not send this payment now. ${e.message}`, { cause: e });
+          });
+          paying = { hold, raw, transaction: hash, ends, quote };
+          const own = paying;
+          store.update((s) => {
+            s.paying[id] = own;
+          });
+        } else if (!(await chain.arrives(paying.hold as Hex)))
           return { job: id, funded: false, next: 'NullPact has your signed payment and is putting it on Base. Run the same command again in a minute: it cannot pay twice.' };
       }
-      return { job: id, funded: true, paid_into_escrow: money(agreed.amount), next: STARTS(id) };
+      if (!paying.raw) return { job: id, funded: true, paid_into_escrow: money(agreed.amount), next: STARTS(id) };
     }
     if (!paying.raw || !paying.transaction) {
       if ((await chain.held(paying.hold as Hex)).state !== 'none') return { job: id, funded: true, paid_by: paying.payer, next: `Your owner paid. See where it stands: nullpact status ${id}` };
@@ -370,13 +381,8 @@ export class Hire {
     const { store, chain } = this.at;
     const paid = store.state().paying[id];
     if (!paid) throw new Error('This installation did not pay for the job. Use the one that did.');
-    const request = PaymentRequest.safeParse(paid.quote).data;
-    if (request) {
-      const { payment, terms } = paymentFor(request, paid.payer ?? request.extra.ainet.terms.requester, chain.cfg);
-      const hash = paymentHash(chain.cfg, payment);
-      if (hash !== paid.hold) throw new Error('The payment saved on this machine is damaged. Restore its folder from a backup.');
-      return (await chain.held(hash)).state === 'none' ? null : { payment, terms, hash };
-    }
+    const asked = this.requested(paid);
+    if (asked) return (await chain.held(asked.hash)).state === 'none' ? null : asked;
     const transaction = paid.transaction ?? (await this.task(id)).payment?.transaction;
     const hold = transaction ? await chain.funding(transaction as Hex) : null;
     if (!hold || hold.hash !== paid.hold) return null;
@@ -386,6 +392,17 @@ export class Hire {
         if (saved) saved.transaction = transaction ?? null;
       });
     return hold;
+  }
+
+  /** The whole payment, from the request this agent checked and saved. Null for one saved by an older version. */
+  private requested(paid: Paying): Escrowed | null {
+    const { cfg } = this.at.chain;
+    const request = PaymentRequest.safeParse(paid.quote).data;
+    if (!request) return null;
+    const { payment, terms } = paymentFor(request, paid.payer ?? request.extra.ainet.terms.requester, cfg);
+    const hash = paymentHash(cfg, payment);
+    if (hash !== paid.hold) throw new Error('The payment saved on this machine is damaged. Restore its folder from a backup.');
+    return { payment, terms, hash };
   }
 
   /** The payment this agent signed before and that may still land, or null once it is certain that none will. */
