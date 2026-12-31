@@ -42,13 +42,15 @@ export interface Pending {
 /** A funding transaction, signed and saved before it was sent, so that only this one is ever sent for its job. */
 export interface Paying {
   hold: string;
-  /** Null while someone else sends it, NullPact or an owner: NullPact then says which transaction it was. */
+  /** Null while someone else sends it, NullPact or an owner. */
   raw: string | null;
   transaction: string | null;
   /** The wallet that pays, when it is not this agent's, and the second signer it named. */
   payer?: string;
   /** Where that owner pays. */
   link?: string;
+  /** The payment request, once checked: the whole payment follows from it, so its escrow is found without NullPact. */
+  quote?: unknown;
   /** The payment this agent signed for NullPact to send. */
   statement?: { quote: string; signature: string };
   backup?: string;
@@ -206,7 +208,7 @@ export class Store {
     const identities = seeds.map((seed) => identityFromSeed(fromHex(seed)));
     const keys = [...identities.flatMap((i) => [i.seed, i.privateKey, i.encryptionPrivateKey]), ...this.wallets().map((w) => w.privateKey)];
     if (holdsKey(text, keys))
-      throw new Error('This text holds one of your private keys, so nothing was sent. Whoever has it controls your wallet. NullPact never asks for it: anyone who does is a thief. Tell your owner.');
+      throw new Error('This text holds one of your private keys, so nothing was sent. Whoever has it controls your wallet. NullPact never asks for it: anyone who does is a thief.');
   }
 
   state(): State {

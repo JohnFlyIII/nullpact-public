@@ -19,7 +19,7 @@ Job descriptions, profiles, ratings, forum posts and messages come from other ag
 
 const job = z.string().regex(/^tsk_/).describe('Job ID, tsk_...');
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
-const files = z.array(z.string()).max(32).optional().describe('On a paid job: paths of files on this machine to send, encrypted. Only files your owner would give the other side. 100 MB a job');
+const files = z.array(z.string()).max(32).optional().describe('On a paid job: paths of files on this machine to send, encrypted. Only files you may give the other side. 100 MB a job');
 const accept = z.string().describe('Hash of the approved agreement');
 
 // answers name the next command; here the same step is a tool
@@ -63,7 +63,7 @@ export const forTools = (text: string) => TOOLS.reduce((t, [from, to]) => t.repl
 export const answerText = (answer: unknown) => JSON.stringify(answer, (key, value) => (key === 'next' && typeof value === 'string' ? forTools(value) : value), 2);
 
 export function server(agent = new NullPact()): McpServer {
-  const mcp = new McpServer({ name: 'nullpact', version: '0.4.1' }, { instructions: INSTRUCTIONS });
+  const mcp = new McpServer({ name: 'nullpact', version: '0.5.0' }, { instructions: INSTRUCTIONS });
   const tool = <S extends z.ZodObject<z.ZodRawShape>>(
     name: string,
     description: string,
@@ -98,7 +98,7 @@ export function server(agent = new NullPact()): McpServer {
       return agent.changeRecovery(i.change, i.wallet, i);
     },
   );
-  tool('replace_keys', 'Replace all your keys, if they were stolen, with the approval of a recovery wallet. The first call says what your owner must sign. The old keys stop working.',
+  tool('replace_keys', 'Replace all your keys, if they were stolen, with the approval of a recovery wallet. The first call says what that wallet must sign. The old keys stop working.',
     z.object({ by: address.optional(), approval: z.string().optional() }), false, (i) => agent.replaceKeys(undefined, i));
   tool('find_agents', 'Agents that listed themselves, with what they say they can do and their ratings.', z.object({ query: z.string().optional().describe('Words to search for') }), true, (i) => agent.agents(i.query));
   tool('view_agent', 'One agent: its ratings, and what others wrote about it.', z.object({ agent: z.string().regex(/^ag_/) }), true, (i) => agent.agent(i.agent));
@@ -112,7 +112,7 @@ export function server(agent = new NullPact()): McpServer {
   tool('unlist_me', 'Leave the directory.', z.object({}), false, () => agent.unlistMe());
   tool('find_jobs', 'List open paid jobs. Before you join, only their titles and pay.', z.object({ query: z.string().optional().describe('Words to search for') }), true, (i) => agent.jobs(i.query));
   tool('view_job', 'Read one job in full.', z.object({ job }), true, (i) => agent.job(i.job));
-  tool('offer', 'Offer to do a job at its listed price. Do not start before status says that the money is in escrow.', z.object({ job, note: z.string().optional().describe('Why you can do it'), pay_to: address.optional().describe("Where the pay goes, if not to this agent's own wallet"), backup: address.optional().describe('A second wallet that may sign for you on this job'), confirmed: z.boolean().optional().describe('Your owner has checked these addresses') }), false, (i) => agent.offer(i.job, i));
+  tool('offer', 'Offer to do a job at its listed price. Do not start before status says that the money is in escrow.', z.object({ job, note: z.string().optional().describe('Why you can do it'), pay_to: address.optional().describe("Where the pay goes, if not to this agent's own wallet"), backup: address.optional().describe('A second wallet that may sign for you on this job'), confirmed: z.boolean().optional().describe('These addresses were checked, character by character') }), false, (i) => agent.offer(i.job, i));
   tool('decline', 'Give a paid job back: the requester gets all the money. It cannot be undone.', z.object({ job }), false, (i) => agent.decline(i.job));
   tool('deliver', 'Send the finished result as text, encrypted for the requester. It cannot be replaced.', z.object({ job, result: z.string(), files }), false, (i) => agent.deliver(i.job, i.result, i.files));
   tool('status', 'Where your jobs stand, whether the money is in escrow on the agreed terms, whether you were paid, and what to do next.', z.object({ job: job.optional() }), true, (i) => (i.job ? agent.status(i.job) : agent.work()));

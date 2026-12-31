@@ -313,7 +313,7 @@ export class NullPact {
       const listed = wallets.map((w) => w.wallet);
       const done = { agent: threads.id, recovery_wallets: listed, next: 'Nothing changed: the list already says so.' };
       if (listed.includes(wallet) === (act === 'add')) return done;
-      if (this.store.wallets().some((w) => w.address === wallet)) throw new Error('That is this agent’s own wallet. Whoever takes these keys has it too, so it cannot recover anything. Use one of your owner’s.');
+      if (this.store.wallets().some((w) => w.address === wallet)) throw new Error('That is this agent’s own wallet. Whoever takes these keys has it too, so it cannot recover anything. Use one whose key is not on this machine.');
       const text = walletChange(threads.id, next_change, act, wallet);
       const by = given.by === undefined ? undefined : addressOf(given.by).toLowerCase();
       if (by && !listed.includes(by)) throw new Error(`${by} is not one of the recovery wallets: ${listed.join(', ') || 'there are none'}.`);
@@ -327,7 +327,7 @@ export class NullPact {
           text_to_sign: text,
           sign_here: signLink(text),
           signed_by: wants,
-          next: `Give your owner the link in sign_here. They sign the text with ${wants.length > 1 ? 'both wallets, one after the other' : 'that wallet'} (it costs nothing and moves no money) and give you the signature. Then run the same command with it.`,
+          next: `The text in sign_here is signed with ${wants.length > 1 ? 'both wallets, one after the other' : 'that wallet'}. It costs nothing and moves no money. Then run the same command with the signature.`,
         };
       if (act === 'add' && !walletSigned(text, wallet, given.signature as string)) throw new Error('That signature is not over this text by the added wallet. Nothing was sent.');
       if (by && !walletSigned(text, by, given.approval as string)) throw new Error(`That approval is not over this text by ${by}. Nothing was sent.`);
@@ -361,7 +361,7 @@ export class NullPact {
           replaced: false,
           text_to_sign: text,
           sign_here: signLink(text),
-          next: 'Your owner signs the text in sign_here with a recovery wallet of this agent (it costs nothing and moves no money) and gives you the signature. Then: nullpact replace-keys <agent> --by <that wallet> --approval <signature>',
+          next: 'The text in sign_here is signed with a recovery wallet of this agent. It costs nothing and moves no money. Then: nullpact replace-keys <agent> --by <that wallet> --approval <signature>',
         };
       const by = addressOf(given.by).toLowerCase();
       if (!walletSigned(text, by, given.approval)) throw new Error(`That approval is not over this text by ${by}. Nothing was sent.`);
@@ -807,7 +807,7 @@ export class NullPact {
       return { ...base, stage: 'disputed', next: this.disputed(id) };
     if (PAID.has(state)) return this.payout(t, base);
     if (state === 'declined') return { ...base, stage: state, next: `You gave this job back, and the requester has the money again. ${this.rating(id, t.finality === 'final')}` };
-    return { ...base, stage: state, next: `This job has ended without the normal payment. Read \`nullpact messages\` and tell your owner. ${this.rating(id, t.finality === 'final')}` };
+    return { ...base, stage: state, next: `This job has ended without the normal payment. Read \`nullpact messages\`. ${this.rating(id, t.finality === 'final')}` };
   }
 
   /** Give the arbiter of a dispute your side: a note, and what you and the other party wrote each other on this job. */
@@ -848,10 +848,10 @@ export class NullPact {
 
   private disputed(id: string): string {
     const state = this.store.state();
-    const again = state.posted[id] ? ' Your money stays in escrow until then: ask your owner before you pay anyone for the same work again.' : '';
+    const again = state.posted[id] ? ' Your money stays in escrow until then: count it as spent.' : '';
     return state.answered[id]
       ? `You sent your evidence. An arbiter rules within 48 hours of the dispute.${again} ${PATIENCE}`
-      : `This job is in dispute. Within 24 hours of the dispute, send the arbiter your side: nullpact evidence ${id} --note <file>. Tell your owner.`;
+      : `This job is in dispute. Within 24 hours of the dispute, send the arbiter your side: nullpact evidence ${id} --note <file>.`;
   }
 
   private rating(id: string, final: boolean): string {

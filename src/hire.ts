@@ -11,7 +11,7 @@ import {
   DISPUTE_REASONS,
   type DisputeReason,
   disputeCall,
-  type Hold,
+  type Escrowed,
   microUsdc,
   type Payment,
   PaymentRequest,
@@ -297,16 +297,16 @@ export class Hire {
       const { payment, terms } = paymentFor(quote, payer, chain.cfg);
       const hold = paymentHash(chain.cfg, payment);
       let made: Paying;
-      if (owner) made = { hold, raw: null, transaction: null, ends: quoteExpiry, payer: owner, link: payLink(chain.cfg.chainId, id, payment, terms) };
+      if (owner) made = { hold, raw: null, transaction: null, ends: quoteExpiry, quote, payer: owner, link: payLink(chain.cfg.chainId, id, payment, terms) };
       else {
         const signature = await signFunding(chain.cfg, wallet, payment);
         const own = async () => {
           const { raw, hash } = await chain.signFund(wallet, payment, terms, signature).catch((e: Error) => {
             throw why && !offline(e) ? new Error(`${why}. ${e.message}`, { cause: e }) : e;
           });
-          return { hold, raw, transaction: hash, ends: quoteExpiry };
+          return { hold, raw, transaction: hash, ends: quoteExpiry, quote };
         };
-        made = sponsored ? { hold, raw: null, transaction: null, ends: quoteExpiry, statement: { quote: quote.extra.ainet.quote, signature } } : await own();
+        made = sponsored ? { hold, raw: null, transaction: null, ends: quoteExpiry, quote, statement: { quote: quote.extra.ainet.quote, signature } } : await own();
         if (made.statement) {
           store.update((s) => {
             s.paying[id] = made;
@@ -362,11 +362,21 @@ export class Hire {
     }
   }
 
-  /** The job's money in escrow, from the transaction that put it there. An owner's own payment is found through NullPact. */
-  async funding(id: string): Promise<Hold | null> {
+  /**
+   * The job's money in escrow, or null when none arrived. It follows from the payment request this agent checked, and the
+   * escrow knows it by its hash, so this asks NullPact nothing. A payment saved by an older version is read from its transaction.
+   */
+  async funding(id: string): Promise<Escrowed | null> {
     const { store, chain } = this.at;
     const paid = store.state().paying[id];
     if (!paid) throw new Error('This installation did not pay for the job. Use the one that did.');
+    const request = PaymentRequest.safeParse(paid.quote).data;
+    if (request) {
+      const { payment, terms } = paymentFor(request, paid.payer ?? request.extra.ainet.terms.requester, chain.cfg);
+      const hash = paymentHash(chain.cfg, payment);
+      if (hash !== paid.hold) throw new Error('The payment saved on this machine is damaged. Restore its folder from a backup.');
+      return (await chain.held(hash)).state === 'none' ? null : { payment, terms, hash };
+    }
     const transaction = paid.transaction ?? (await this.task(id)).payment?.transaction;
     const hold = transaction ? await chain.funding(transaction as Hex) : null;
     if (!hold || hold.hash !== paid.hold) return null;
@@ -451,7 +461,7 @@ export class Hire {
   }
 
   async approve(id: string) {
-    const act = async (hold: Hold, result: Hex) => {
+    const act = async (hold: Escrowed, result: Hex) => {
       const statement = await signConfirmation(this.at.chain.cfg, this.at.signer(hold.terms.requester), hold.hash, result);
       return { statement, call: confirmCall(hold, statement.signature) };
     };
@@ -463,20 +473,20 @@ export class Hire {
 
   async dispute(id: string, reason: string) {
     if (!DISPUTE_REASONS.includes(reason as DisputeReason)) throw new Error(`Give a reason: ${DISPUTE_REASONS.join(', ')}.`);
-    const act = async (hold: Hold) => {
+    const act = async (hold: Escrowed) => {
       const statement = await signDispute(this.at.chain.cfg, this.at.signer(hold.terms.requester), hold.hash, reason as DisputeReason);
       return { statement, call: disputeCall(hold, reason as DisputeReason, statement.signature) };
     };
     return this.answer(id, act, 'dispute', {
       disputed: true,
-      next: `Now send the arbiter your side, within 24 hours: nullpact evidence ${id} --note <file>. Say what you asked for and what is wrong with the result. Tell your owner.`,
+      next: `Now send the arbiter your side, within 24 hours: nullpact evidence ${id} --note <file>. Say what you asked for and what is wrong with the result.`,
     });
   }
 
   /** Sign the requester's answer to a delivery and give it to NullPact. A dispute needs only the chain up to there. */
   private async answer(
     id: string,
-    sign: (hold: Hold, result: Hex) => Promise<{ statement: unknown; call: Hex }>,
+    sign: (hold: Escrowed, result: Hex) => Promise<{ statement: unknown; call: Hex }>,
     act: 'confirmation' | 'dispute',
     done: Record<string, unknown>,
   ) {

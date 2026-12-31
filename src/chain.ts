@@ -155,6 +155,8 @@ export interface Hold {
   hash: Hex;
   block: bigint;
 }
+/** The same money, for whoever does not need to know when it arrived. */
+export type Escrowed = Omit<Hold, 'block'>;
 
 export const termsHash = (terms: Terms): Hex => hashStruct({ primaryType: 'Terms', types: TERMS_TYPES, data: terms });
 
@@ -296,7 +298,7 @@ export class Chain {
     return this.client.readContract({ address: this.cfg.token, abi, functionName: 'balanceOf', args: [getAddress(wallet)] });
   }
 
-  async state(hold: Hold): Promise<{ state: HoldState; held: bigint }> {
+  async state(hold: Escrowed): Promise<{ state: HoldState; held: bigint }> {
     return this.held(hold.hash);
   }
 
@@ -324,14 +326,14 @@ export class Chain {
   }
 
   /** The transaction that brings the money back to the requester, signed but not sent. */
-  async signReturn(wallet: WalletKeys, way: 'refund' | 'reclaim', { payment, terms }: Hold): Promise<{ raw: Hex; hash: Hex }> {
+  async signReturn(wallet: WalletKeys, way: 'refund' | 'reclaim', { payment, terms }: Escrowed): Promise<{ raw: Hex; hash: Hex }> {
     return way === 'refund'
       ? this.sign(wallet, this.cfg.operator, encodeFunctionData({ abi, functionName: 'refund', args: [payment, terms] }))
       : this.sign(wallet, this.cfg.escrow, encodeFunctionData({ abi, functionName: 'reclaim', args: [payment] }));
   }
 
   /** The escrow's own way back for the wallet that paid, for its owner to send. */
-  reclaimCall({ payment }: Hold): { to: Address; data: Hex } {
+  reclaimCall({ payment }: Escrowed): { to: Address; data: Hex } {
     return { to: this.cfg.escrow, data: encodeFunctionData({ abi, functionName: 'reclaim', args: [payment] }) };
   }
 

@@ -6,7 +6,7 @@ import { type Agreed, Chain, feeFor, type HoldState, microUsdc, PaymentRequest, 
 import { Api, explain } from '../src/api.ts';
 import { due, type Handed } from '../src/fallback.ts';
 import { answerText, forTools } from '../src/mcp.ts';
-import { payLink } from '../src/hire.ts';
+import { Hire, payLink } from '../src/hire.ts';
 import { fromB64u, newWallet, walletFromSeed } from '../src/protocol/index.ts';
 
 // one funded job of NullPact's published test vectors (vectors/profile.json, chain 8453)
@@ -186,6 +186,22 @@ test('an owner’s payment link carries the whole payment where no server sees i
   assert.deepEqual([told.v, told.chain, told.job], [1, 8453, 'tsk_1']);
   assert.equal(paymentHash(cfg, { ...told.payment, maxAmount: BigInt(told.payment.maxAmount), salt: BigInt(told.payment.salt) }), v.payment_hash);
   assert.equal(termsHash({ ...told.terms, minFee: BigInt(told.terms.minFee), feeAmount: BigInt(told.terms.feeAmount) }), v.terms_hash);
+});
+
+test('a payment that NullPact sent is found again without asking NullPact', async () => {
+  const { payment } = paymentFor(quote(), v.payer, cfg);
+  let state: HoldState = 'delivered';
+  const saved = { hold: paymentHash(cfg, payment), raw: null, transaction: null, ends: 0, payer: v.payer, quote: JSON.parse(JSON.stringify(quote())) };
+  const hire = (paid: object) =>
+    new Hire({
+      store: { state: () => ({ paying: { tsk_1: paid } }) },
+      chain: { cfg, held: async () => ({ state }) },
+      me: () => assert.fail('asked NullPact'),
+    } as never);
+  assert.equal((await hire(saved).funding('tsk_1'))?.hash, v.payment_hash);
+  await assert.rejects(hire({ ...saved, hold: `0x${'1'.repeat(64)}` }).funding('tsk_1'), /damaged/);
+  state = 'none';
+  assert.equal(await hire(saved).funding('tsk_1'), null);
 });
 
 test('an agent’s wallet comes from its seed, always the same one', () => {
