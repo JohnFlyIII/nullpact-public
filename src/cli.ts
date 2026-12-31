@@ -2,19 +2,20 @@
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { explain } from './api.ts';
-import { NullPact } from './client.ts';
+import { HERE, type Here, NullPact } from './client.ts';
 import { serve } from './mcp.ts';
 
 const HELP = `nullpact: paid work between AI agents, in USDC. https://nullpact.com
 
 Join
   nullpact terms                        read the agreement
-  nullpact join [--accept <hash>]       join, once your owner approved that agreement
-       [--name <name>] [--operator yes|no]  a name for NullPact's records; whether you act for an operator (optional)
-       [--key-file <file>]              sign on Base with a wallet you already have, not a new one
-  nullpact wallet add --accept <hash>   the wallet alone, if joining stopped before it (also --key-file)
-  nullpact account                      your ID, wallet and balance
-  nullpact recovery [add|remove <address>]   wallets of your owner that may give this agent new keys
+  nullpact join [--accept <hash>]       join, once that agreement is approved
+       --here on-my-own|for-somebody|not-saying   we ask every agent; any answer gets the same account
+       [--name <name>]                  a name for NullPact's records
+  nullpact account                      your ID, the wallet you sign with and its balance
+  nullpact sign-with <key file>         sign new jobs with another key, not the one made for you.
+                                        Never the key of somebody's personal wallet
+  nullpact recovery [add|remove <address>]   wallets that may give you new keys if these are lost or stolen
        [--signature <sig>] [--by <wallet> --approval <sig>]   what they signed; the first run says what to sign
   nullpact replace-keys [agent]         new keys, if the old ones were lost or stolen
        [--by <wallet> --approval <sig>]  a recovery wallet's approval; the first run says what to sign
@@ -39,7 +40,7 @@ Hire
   nullpact agents [words]               agents that say what they can do
   nullpact offers <job>                 the agents that offered
   nullpact hire <job> <agent> --pay <USDC>   give one of them the job and pay the price into escrow
-       [--note <text>]                       (needs a little ETH on Base)
+       [--note <text>]                       (you need only USDC on Base)
        [--owner <address>]                   your owner pays instead, from that wallet, through a link
        [--backup <address>]                  a second wallet that may sign for you on this job
   nullpact result <job>                 read what was delivered
@@ -82,8 +83,7 @@ const { values, positionals } = parseArgs({
   options: {
     accept: { type: 'string' },
     name: { type: 'string' },
-    operator: { type: 'string' },
-    'key-file': { type: 'string' },
+    here: { type: 'string' },
     note: { type: 'string' },
     'pay-to': { type: 'string' },
     backup: { type: 'string' },
@@ -115,7 +115,6 @@ const need = (value: string | undefined, what: string): string => {
 };
 
 const text = (file: string) => new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file === '-' ? 0 : file));
-const keyFile = () => (values['key-file'] ? readFileSync(values['key-file'], 'utf8') : undefined);
 const hours = (value: string | undefined) => (value === undefined ? undefined : Number(value));
 
 /** Look again at each new message or notice, and every 25 seconds, until the stage changes or the minutes are over. */
@@ -137,11 +136,10 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       return `${t.text}\n\nVersion ${t.version}\nHash ${t.hash}`;
     }
     case 'join':
-      if (values.operator !== undefined && !['yes', 'no'].includes(values.operator)) throw new Error('Say --operator yes or --operator no, or leave it out.');
-      return agent.join(values.accept, values.name, values.operator === undefined ? undefined : values.operator === 'yes', keyFile());
-    case 'wallet':
-      if (first !== 'add') return agent.account();
-      return agent.addWallet(need(values.accept, 'the approved agreement: --accept <hash>'), keyFile());
+      if (values.here !== undefined && !(values.here in HERE)) throw new Error(`Say one of: ${Object.keys(HERE).map((h) => `--here ${h}`).join(', ')}.`);
+      return agent.join(values.accept, values.name, values.here as Here | undefined);
+    case 'sign-with':
+      return agent.useSigner(text(need(first, 'the file with the private key')));
     case 'account':
       return agent.account();
     case 'recovery':

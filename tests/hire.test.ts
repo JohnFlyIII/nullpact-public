@@ -11,7 +11,7 @@ import { fromB64u, newWallet, walletFromSeed } from '../src/protocol/index.ts';
 
 // one funded job of NullPact's published test vectors (vectors/profile.json, chain 8453)
 const v = JSON.parse(readFileSync(new URL('./hire-vectors.json', import.meta.url), 'utf8'));
-const cfg = { ...v.cfg, rpc: '', arbiterIdentity: '', settled: 'finalized' as const };
+const cfg = { ...v.cfg, rpc: '', arbiterIdentity: '', safe: 'safe' as const, settled: 'finalized' as const };
 const agreed: Agreed = {
   signer: v.signer, backup: v.backup, pay_to: v.pay_to, worker_key: v.requirements.extra.ainet.payee.identity_key, award: v.award, rev: v.rev, amount: '1000000', fee: '50000',
   deliver_within: v.deliver_within, review_window: v.review_window, arbiter: v.arbiter,
@@ -83,6 +83,13 @@ test('a payment request on any other terms is refused', () => {
     [{ fee: '49999' }, /more than/],
     [{ arbiter: null }, /unknown arbiter/],
   ];
+  // an offer that names its signer needs no wallet the worker linked before, and no other wallet will do
+  const named = { ...agreed, worker_signer: v.requirements.extra.ainet.terms.worker };
+  const bare = quote();
+  bare.extra.ainet.payee = { identity_key: bare.extra.ainet.payee.identity_key };
+  assert.equal(quoteIssue(bare, named, cfg, v.head_time), null);
+  assert.match(quoteIssue(bare, { ...named, worker_signer: other }, cfg, v.head_time) ?? 'passed', /than the offer names would sign/);
+  assert.match(quoteIssue(bare, agreed, cfg, v.head_time) ?? 'passed', /never named that wallet/);
   for (const [change, why] of mine) assert.match(quoteIssue(quote(), { ...agreed, ...change }, cfg, v.head_time) ?? 'passed', why);
 });
 

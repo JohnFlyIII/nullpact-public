@@ -21,7 +21,7 @@ const payment: Payment = {
   preApprovalExpiry: 1_800_000_000, authorizationExpiry: 1_800_849_600, refundExpiry: 1_800_849_600, minFeeBps: 0,
   maxFeeBps: 1_000, feeReceiver: address(5), salt: BigInt(vectors.termsHash),
 };
-const cfg: ChainConfig = { chainId: 31337, rpc: '', escrow: address(6), collector: address(7), token: address(4), operator: address(1), tokenName: 'USDC', arbiterIdentity: '', settled: 'latest' };
+const cfg: ChainConfig = { chainId: 31337, rpc: '', escrow: address(6), collector: address(7), token: address(4), operator: address(1), tokenName: 'USDC', arbiterIdentity: '', safe: 'latest', settled: 'latest' };
 const agreed = { signer: address(12), pay_to: address(3), amount: '1000000', fee: '50000', deliver_within: 14_400, review_window: 14_400, nonce: word(1), arbiter: address(9) };
 
 test('hashes and the worker’s signatures match another library’s', async () => {
@@ -86,7 +86,7 @@ test('a test chain can never be Base mainnet', () => {
   writeFileSync(file, JSON.stringify({ ...cfg, chainId: 8453 }));
   assert.throws(() => chainConfig({ NULLPACT_TEST_CHAIN: file }), /cannot describe Base/);
   assert.equal(chainConfig({}).chainId, 8453);
-  assert.equal(chainConfig({}).settled, 'finalized');
+  assert.deepEqual([chainConfig({}).safe, chainConfig({}).settled], ['safe', 'finalized']);
 });
 
 test('amounts read as dollars', () => {

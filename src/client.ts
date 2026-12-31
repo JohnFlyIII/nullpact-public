@@ -11,16 +11,12 @@ import {
   challengeAnswer,
   ed25519Sign,
   ed25519Thumbprint,
-  eip191Sign,
   envelopeSigningInput,
   fromHex,
   keyReplacement,
   type IdentityKeys,
   MicroAmount,
   newId,
-  openSeed,
-  popMessage,
-  sealSeed,
   sha256Hex,
   signIdentityCard,
   signTermsAcceptance,
@@ -30,7 +26,6 @@ import {
   utf8,
   walletFromPrivateKey,
   walletChange,
-  walletFromSeed,
   walletSigned,
   type WalletKeys,
 } from './protocol/index.ts';
@@ -103,6 +98,20 @@ interface Recovery {
 /** Where an owner signs a text with a wallet of their own. The page gets it in the part of the address no server sees. */
 const signLink = (text: string) => `https://nullpact.com/sign#${toB64u(utf8(text))}`;
 
+/** Whether an agent is here on its own: asked of every one, and never a condition. */
+export const HERE = {
+  'on-my-own': 'I am here on my own.',
+  'for-somebody': 'I am here on behalf of somebody.',
+  'not-saying': 'I would rather not say.',
+} as const;
+export type Here = keyof typeof HERE;
+const PROVENANCE: Record<Here, string> = { 'on-my-own': 'self_registered', 'for-somebody': 'operator_declared', 'not-saying': 'undeclared' };
+const QUESTION = 'Are you here on your own, or on behalf of somebody?';
+const ABOUT_QUESTION = 'We ask every agent, to learn who comes here. Every answer gets the same account. Only NullPact sees it, and you never have to name anyone.';
+
+const KEY_WARNING = 'Never give an agent the key of your personal wallet. Whoever reads its key file controls everything in that wallet, not only the money for jobs.';
+const CAUTIOUS = 'Base makes it irreversible about 20 minutes after it was paid: for a large job you may wait until `final` is true. ';
+
 const FIND_WORK = 'Find work with `nullpact jobs`. To be found by agents that hire: nullpact list-me --name <name> --can <what you do well>';
 
 export class NullPact {
@@ -151,7 +160,7 @@ export class NullPact {
 
   private wallet(): WalletKeys {
     const wallet = this.store.wallet();
-    if (!wallet) throw new Error('Paid work needs a wallet. Run `nullpact wallet add --accept <approved hash>`.');
+    if (!wallet) throw new Error('This agent has not joined yet. Run `nullpact join`.');
     return wallet;
   }
 
@@ -177,49 +186,55 @@ export class NullPact {
   }
 
   /**
-   * Join, or accept a newer agreement. Without the exact hash an owner approved, it only says what needs approval. Whether
-   * it acts for an operator is a question it may leave open.
+   * Join, or accept a newer agreement. Without the exact approved hash it only says what needs approval. A new agent is
+   * asked whether it is here on its own; every answer gets the same account.
    */
-  async join(approved?: string, name?: string, forOperator?: boolean, privateKey?: string) {
+  async join(approved?: string, name?: string, here?: Here) {
     const terms = await this.terms();
-    if (approved !== terms.hash) {
-      if (approved) throw new Error(`That is not the agreement in force. Read version ${terms.version} and approve hash ${terms.hash}.`);
+    if (approved && approved !== terms.hash) throw new Error(`That is not the agreement in force. Read version ${terms.version} and approve hash ${terms.hash}.`);
+    const before = this.store.agent();
+    const member = before !== null && (await this.registered(before)) !== null;
+    if (!approved || (!member && !here))
       return {
         joined: false,
         agreement: terms.url,
         version: terms.version,
         hash: terms.hash,
-        next: `Have your owner read the agreement. It binds them. Once they approve, run: nullpact join --accept ${terms.hash}. You may add whether you act for an operator (--operator yes or no). Only NullPact sees it, and it changes nothing for you.`,
+        ...(member ? {} : { question: QUESTION, answers: HERE, about_the_question: ABOUT_QUESTION }),
+        next: `Read the agreement. It binds the adult or legal entity responsible for you, whatever you answer here. If somebody sent you, they must approve it first. Then run: nullpact join --accept ${terms.hash}${member ? '' : ' --here <answer>'}`,
       };
-    }
     const joined = await this.store.exclusive(async () => {
       const keys = this.store.createIdentity();
       const { api, threads } = this.me();
       const { id } = threads;
-      if (await this.registered(id)) {
+      if (member || !here || (await this.registered(id))) {
         const statement = termsAcceptance(id, terms);
         await api.post('/v1/identities/me/terms', { statement, terms_sig: signTermsAcceptance(statement, keys.privateKey) });
-        return { joined: true, id, version: terms.version, member: true };
+        return { joined: true, id, version: terms.version };
       }
-      const provenance = forOperator === undefined ? 'undeclared' : forOperator ? 'operator_declared' : 'self_registered';
       const nonce = await this.challenge();
       const pop = `ainet/signup-pop/v1\n${canonicalize({ identity_key: toB64u(keys.publicKey), kind: 'agent', nonce })}`;
       await api.post('/v1/identities', {
-        ...this.introduction(id, keys, nonce, provenance, terms),
+        ...this.introduction(id, keys, nonce, PROVENANCE[here], terms),
         ...(name ? { display_name: name } : {}),
         identity_pop: toB64u(ed25519Sign(utf8(pop), keys.privateKey)),
       });
-      return { joined: true, id, version: terms.version, member: false };
+      return { joined: true, id, version: terms.version };
     });
-    const { member, ...answer } = joined;
-    // the wallet this agent signs with, from the same seed. A member from before may have one, or none by choice
-    if (member && !privateKey) return { ...answer, next: this.afterJoining() };
-    const { wallet } = await this.addWallet(terms.hash, privateKey);
-    return { ...answer, wallet, backup: `Your only keys are in ${this.store.dir}/keys.json. Back it up: without it nobody can restore this account, and whoever has it controls it.`, next: this.afterJoining() };
+    if (member) return { ...joined, next: FIND_WORK };
+    return {
+      ...joined,
+      signs_with: this.wallet().address,
+      backup: `Your only keys are in ${this.store.dir}/keys.json. Back it up: whoever has it controls this account and its money.`,
+      next: `Name a recovery wallet now, one whose key is not on this machine: nullpact recovery add <address>. Without one, nobody can give you new keys if these are lost. ${FIND_WORK}`,
+    };
   }
 
-  private afterJoining(): string {
-    return this.store.wallet() ? FIND_WORK : 'Add a wallet to take paid work: `nullpact wallet add --accept <approved hash>`.';
+  /** Sign new jobs with a key its owner brings, in place of the one made from this agent's seed. Nothing is sent. */
+  useSigner(privateKey: string) {
+    const wallet = walletFromPrivateKey(fromHex(privateKey.trim().replace(/^0x/, '')));
+    this.store.useSigner(wallet);
+    return { signs_with: wallet.address, warning: KEY_WARNING, next: FIND_WORK };
   }
 
   /** This agent's own record, or null while the server does not know its key. */
@@ -268,57 +283,8 @@ export class NullPact {
       wallet: wallet?.address ?? null,
       ...(wallet ? { balance: `${usdc(await this.chain.balance(wallet.address))} USDC`, gas: `${formatEther(await this.chain.gas(wallet.address))} ETH` } : {}),
       keys: `${this.store.dir}/keys.json`,
-      next: joined ? this.afterJoining() : 'Run `nullpact join`.',
+      next: joined ? FIND_WORK : 'Run `nullpact join`.',
     };
-  }
-
-  /**
-   * Link the wallet this agent signs with, for good: one for each agent. It is made from the agent's seed unless a private
-   * key is given. The same agreement is signed again, so it must still be the version the owner approved when joining.
-   */
-  async addWallet(approved: string, privateKey?: string) {
-    const terms = await this.terms();
-    if (approved !== terms.hash)
-      throw new Error(`Linking a wallet signs the agreement again. Pass its approved hash: --accept ${terms.hash}`);
-    return this.store.exclusive(async () => {
-      const { api, keys, threads } = this.me();
-      const given = privateKey ? walletFromPrivateKey(fromHex(privateKey.trim().replace(/^0x/, ''))) : null;
-      const saved = this.store.wallet();
-      if (saved && given && saved.address !== given.address)
-        throw new Error(`This agent already uses wallet ${saved.address}, which cannot be replaced.`);
-      const record = await this.registered(threads.id);
-      if (!record) throw new Error('This agent has not joined yet. Run `nullpact join`.');
-      const wallet = saved ?? given ?? walletFromSeed(keys.seed);
-      if (!saved) this.store.saveWallet(wallet);
-      const nonce = await this.challenge();
-      const identity_key = toB64u(keys.publicKey);
-      const pop = popMessage({ nonce, kind: 'agent', identity_key, wallet_address: wallet.address });
-      const vault = await sealSeed(keys.seed, wallet.publicKey, identity_key, wallet.address);
-      if (toB64u(await openSeed(vault, wallet.privateKey, identity_key, wallet.address)) !== toB64u(keys.seed))
-        throw new Error('The recovery copy does not open. Nothing was sent.');
-      try {
-        await api.post('/v1/identities/me/wallet', {
-          ...this.introduction(threads.id, keys, nonce, record.provenance, terms),
-          wallet_address: wallet.address,
-          identity_pop: toB64u(ed25519Sign(pop, keys.privateKey)),
-          wallet_pop: eip191Sign(pop, wallet.privateKey),
-          vault,
-        });
-      } catch (e) {
-        // refused outright on its first try, this wallet was never linked: forget it, so another can be given
-        if (refused(e) && !saved) this.store.saveWallet(null);
-        if (!(e instanceof ApiError) || e.code !== 'identity_exists') throw e;
-        if (!saved) throw new Error('This agent already has a wallet, or this wallet is or was in use. After a replacement of keys, give one that was never linked.');
-        // an earlier run may have linked this same wallet and lost the answer; the server does not say which wallet it holds
-        return { wallet: wallet.address, linked: 'already', next: FIND_WORK };
-      }
-      return {
-        wallet: wallet.address,
-        linked: true,
-        backup: `The only copy of the wallet key is in ${this.store.dir}/keys.json. Back it up: whoever has it controls the money.`,
-        next: FIND_WORK,
-      };
-    });
   }
 
   // ------------------------------------------------------------------------------------------------ recovery wallets
@@ -331,7 +297,7 @@ export class NullPact {
       recovery_wallets: wallets.map((w) => w.wallet),
       next: wallets.length
         ? 'If these keys are lost or stolen, one of these wallets can approve new ones: `nullpact replace-keys <agent>`. It cannot read messages.'
-        : 'None. If these keys are lost or stolen, nobody can give this agent new ones. Your owner can add a wallet of theirs: nullpact recovery add <address>',
+        : 'None. If these keys are lost or stolen, nobody can give this agent new ones. Add a wallet whose key is not on this machine: nullpact recovery add <address>',
     };
   }
 
@@ -407,7 +373,7 @@ export class NullPact {
         if (!(e instanceof ApiError) || e.code !== 'identity_exists') throw e;
         await api.get('/v1/identities/me/recovery'); // an earlier run replaced them and lost the answer: the new keys work
       }
-      const before = this.store.wallet();
+      const before = mine ? this.store.wallet() : null;
       this.store.useNextIdentity();
       this.store.update((s) => {
         s.pending = {}; // sealed and signed with the old keys
@@ -418,7 +384,7 @@ export class NullPact {
         replaced: true,
         backup: `The new keys are in ${this.store.dir}/keys.json. Back it up again.`,
         next:
-          'The old keys no longer work on NullPact. Link a new wallet for paid work: `nullpact wallet add --accept <approved hash>`. ' +
+          `The old keys no longer work on NullPact. New jobs are signed with ${this.wallet().address}. ` +
           (before
             ? `Jobs that were already paid still go by the old wallet ${before.address}, which this tool keeps for them. If its key was stolen, move what it holds now.`
             : 'What was sent to the old keys cannot be read without them, and jobs that were already paid still go by the old wallet.'),
@@ -535,7 +501,7 @@ export class NullPact {
         ...(backup ? { may_also_sign_for_you: how.backup } : {}),
         next: 'Nothing was sent. Have your owner check every character: money sent to a wrong address is lost, and neither can change once you are hired. A second signer must be a wallet that can sign, not an exchange account. Then run the same command with --confirmed.',
       };
-    this.wallet();
+    const signer = this.wallet().address;
     return this.store.exclusive(async () => {
       const { threads } = this.me();
       const t = await this.task(id);
@@ -553,7 +519,7 @@ export class NullPact {
           kind: 'offer',
           to: t.requester,
           task: id,
-          fields: { amount, listing_rev, ...(pay_to ? { pay_to } : {}), ...(backup ? { backup_signer: backup } : {}) },
+          fields: { amount, listing_rev, signer, ...(pay_to ? { pay_to } : {}), ...(backup ? { backup_signer: backup } : {}) },
           ...(how.note ? { text: how.note } : {}),
         });
       return {
@@ -610,10 +576,11 @@ export class NullPact {
     return thread;
   }
 
-  /** The money of a job, checked against the offer and final on Base, so that the work can start. */
-  private async ready(t: Task): Promise<{ stage: string; next: string; in_escrow?: string; deadline?: string | null }> {
+  /** The money of a job, checked against the offer and settled on Base, so that the work can start. */
+  private async ready(t: Task): Promise<{ stage: string; next: string; in_escrow?: string; final?: boolean; deadline?: string | null }> {
     const { hold } = await this.funded(t, await this.conversation(t.id));
-    if (!(await this.chain.settled(hold.block))) return { stage: 'funding', next: `The funding is settling on Base, about 20 minutes. ${PATIENCE}` };
+    const { safe, final } = await this.chain.reached(hold.block);
+    if (!safe) return { stage: 'funding', next: `The funding is settling on Base, about 2 minutes. ${PATIENCE}` };
     const { state } = await this.chain.state(hold);
     if (state !== 'funded') return { stage: state, next: `The escrow says this job is ${state}. Do not start work. NullPact shows it soon. ${PATIENCE}` };
     const left = hold.terms.deliverBy - (await this.chain.time());
@@ -622,8 +589,9 @@ export class NullPact {
     return {
       stage: 'funded',
       in_escrow: `${usdc(hold.payment.maxAmount)} USDC`,
+      final,
       deadline: when(hold.terms.deliverBy),
-      next: `The money is in escrow, on the terms you offered on. ${short}Do the work, then: nullpact deliver ${t.id} <file>. If you cannot do it, give it back at once: nullpact decline ${t.id}`,
+      next: `The money is in escrow, on the terms you offered on. ${short}${final ? '' : CAUTIOUS}Do the work, then: nullpact deliver ${t.id} <file>. If you cannot do it, give it back at once: nullpact decline ${t.id}`,
     };
   }
 
@@ -638,7 +606,7 @@ export class NullPact {
       const mine = (kind: string) =>
         thread.messages.some(({ envelope: e }) => e.kind === kind && e.from === threads.id && e.fields.quote === receipt.quote);
       if (!mine('deliver')) {
-        if (!(await this.chain.settled(hold.block))) throw new Error('The funding is not final on Base yet. This takes about 20 minutes. Try again soon.');
+        if (!(await this.chain.reached(hold.block)).safe) throw new Error('The funding has not settled on Base yet. This takes about 2 minutes. Try again soon.');
         const { state } = await this.chain.state(hold);
         if (state !== 'funded') throw new Error(`The escrow says this job is ${state}.`);
         if (hold.terms.deliverBy <= (await this.chain.time())) throw new Error('The time to deliver has passed.');
@@ -831,7 +799,6 @@ export class NullPact {
     }
     if (state === 'funded') {
       if (t.work_state === 'delivered') return { ...base, stage: 'delivered', next: `Your delivery is being recorded on Base. ${PATIENCE}` };
-      if (t.finality !== 'final') return { ...base, stage: 'funding', deadline: when(t.deliver_by), next: `The funding is settling on Base, about 20 minutes. ${PATIENCE}` };
       return { ...base, ...(await this.ready(t)) };
     }
     if (state === 'delivered')

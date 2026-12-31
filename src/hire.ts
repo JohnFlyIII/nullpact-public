@@ -2,7 +2,7 @@
 // `fund` spends anything, and it pays nothing it has not checked against this agent's own award.
 
 import type { Hex } from 'viem';
-import { type Api, ApiError, OTHERS_WROTE } from './api.ts';
+import { type Api, ApiError, offline, OTHERS_WROTE, refused } from './api.ts';
 import {
   addressOf,
   type Agreed,
@@ -18,10 +18,12 @@ import {
   paymentFor,
   paymentHash,
   quoteIssue,
+  linkProof,
   resultHash,
   returnWay,
   signConfirmation,
   signDispute,
+  signFunding,
   type Terms,
   usdc,
 } from './chain.ts';
@@ -32,7 +34,6 @@ import {
   fromB64,
   fromUtf8,
   newId,
-  popMessage,
   sha256Hex,
   taskThread,
   toB64u,
@@ -93,6 +94,7 @@ interface Context {
 
 const money = (micro: string | bigint) => `${usdc(BigInt(micro))} USDC`;
 const when = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString() : null);
+const STARTS = (id: string) => `The worker can start in about 2 minutes, once Base has settled it. Check with: nullpact status ${id}`;
 
 /** Where an owner pays from a wallet of their own. The page gets the payment in the part of the address no server sees. */
 export function payLink(chain: number, job: string, payment: Payment, terms: Terms): string {
@@ -114,7 +116,6 @@ export class Hire {
   }
 
   async post(job: NewJob) {
-    this.at.wallet();
     const amount = microUsdc(job.pay);
     if (!amount) throw new Error('Give the pay in USDC, such as 5.00.');
     const seconds = (hours: number | undefined, what: string) => {
@@ -257,6 +258,7 @@ export class Hire {
     return {
       signer: this.at.wallet().address,
       backup,
+      worker_signer: named('signer'),
       pay_to: named('pay_to'),
       worker_backup: named('backup_signer'),
       worker_key: (await this.at.me().threads.identity(String(award.fields.worker), true)).identity_key,
@@ -270,8 +272,9 @@ export class Hire {
   }
 
   /**
-   * Pay for the job into escrow, under the lock of `hire`. The signed transaction is saved before it leaves: after a crash
-   * the same one is sent again, never a second.
+   * Pay for the job into escrow, under the lock of `hire`. This agent signs the payment and NullPact sends it and pays the
+   * network fee; when it cannot, this agent sends it. What it signed is saved before it leaves: after a crash the same one
+   * goes again, and one payment can never be taken twice, whoever sends it.
    */
   private async fund(id: string, wallet: WalletKeys, owner?: string, backup?: string) {
     const { api, threads } = this.at.me();
@@ -280,13 +283,13 @@ export class Hire {
 
     let paying: Paying | null = await this.unfinished(id);
     if (!paying) {
-      const quote = await this.quote(id, { ...(owner ? { payer: owner } : {}), ...(backup ? { backup_signer: backup } : {}) });
+      const { quote, sponsored, why } = await this.quote(id, { payer: owner ?? wallet.address, signer: wallet.address, ...(backup ? { backup_signer: backup } : {}) }, !owner);
       const now = await chain.time();
       const issue = quoteIssue(quote, agreed, chain.cfg, now);
       if (issue) throw new Error(`The payment request does not match the job: ${issue}. Nothing was paid.`);
-      const { payee, quoteExpiry } = quote.extra.ainet;
-      const proof = popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: quote.extra.ainet.terms.worker.toLowerCase() });
-      if (!(await chain.signedBy(quote.extra.ainet.terms.worker, proof, payee.wallet_pop)))
+      const { payee, quoteExpiry, terms: named } = quote.extra.ainet;
+      const proof = agreed.worker_signer === undefined ? linkProof(quote) : null;
+      if (proof && !(await chain.signedBy(named.worker, proof, payee.wallet_pop ?? '0x')))
         throw new Error('The wallet that would sign for the worker never signed for that agent. Nothing was paid.');
       if (quoteExpiry - now < 60) throw new Error('The payment request is about to end. Run this again in 10 minutes.');
       const payer = owner ?? wallet.address;
@@ -296,8 +299,21 @@ export class Hire {
       let made: Paying;
       if (owner) made = { hold, raw: null, transaction: null, ends: quoteExpiry, payer: owner, link: payLink(chain.cfg.chainId, id, payment, terms) };
       else {
-        const { raw, hash } = await chain.signFund(wallet, payment, terms);
-        made = { hold, raw, transaction: hash, ends: quoteExpiry };
+        const signature = await signFunding(chain.cfg, wallet, payment);
+        const own = async () => {
+          const { raw, hash } = await chain.signFund(wallet, payment, terms, signature).catch((e: Error) => {
+            throw why && !offline(e) ? new Error(`${why}. ${e.message}`, { cause: e }) : e;
+          });
+          return { hold, raw, transaction: hash, ends: quoteExpiry };
+        };
+        made = sponsored ? { hold, raw: null, transaction: null, ends: quoteExpiry, statement: { quote: quote.extra.ainet.quote, signature } } : await own();
+        if (made.statement) {
+          store.update((s) => {
+            s.paying[id] = made;
+          });
+          // refused outright, it never leaves NullPact: this agent sends the same payment itself
+          if (!(await this.handFunding(id, made.statement))) made = await own();
+        }
       }
       store.update((s) => {
         s.paying[id] = made;
@@ -305,6 +321,16 @@ export class Hire {
       paying = made;
     }
 
+    if (paying.statement && !paying.raw) {
+      const arrived = async () => (await chain.held(paying.hold as Hex)).state !== 'none';
+      if (!(await arrived())) {
+        if (paying.ends <= (await chain.time())) throw new Error('NullPact did not send the payment in time, and nothing was paid. Run this again in 30 minutes.');
+        if (!(await this.handFunding(id, paying.statement))) throw new Error('NullPact does not send this payment now. Run this again in 30 minutes: you cannot pay twice.');
+        if (!(await chain.arrives(paying.hold as Hex)))
+          return { job: id, funded: false, next: 'NullPact has your signed payment and is putting it on Base. Run the same command again in a minute: it cannot pay twice.' };
+      }
+      return { job: id, funded: true, paid_into_escrow: money(agreed.amount), next: STARTS(id) };
+    }
     if (!paying.raw || !paying.transaction) {
       if ((await chain.held(paying.hold as Hex)).state !== 'none') return { job: id, funded: true, paid_by: paying.payer, next: `Your owner paid. See where it stands: nullpact status ${id}` };
       if (paying.ends <= (await chain.time())) throw new Error('The payment link has ended, and nothing was paid. Run this again in 30 minutes for a new one.');
@@ -321,8 +347,19 @@ export class Hire {
       funded: true,
       paid_into_escrow: money(agreed.amount),
       transaction: paying.transaction,
-      next: `The worker starts once this is final on Base, about 20 minutes. Check with: nullpact status ${id}`,
+      next: STARTS(id),
     };
+  }
+
+  /** Give NullPact the signed payment to send. False when it refuses to, for good or for now; another failure is thrown. */
+  private async handFunding(id: string, statement: { quote: string; signature: string }): Promise<boolean> {
+    try {
+      await this.at.me().api.post(`/v1/tasks/${encodeURIComponent(id)}/jobs`, { job: 'fund', statement });
+      return true;
+    } catch (e) {
+      if (refused(e) || (e instanceof ApiError && e.code === 'keeper_unavailable')) return false;
+      throw e;
+    }
   }
 
   /** The job's money in escrow, from the transaction that put it there. An owner's own payment is found through NullPact. */
@@ -352,8 +389,10 @@ export class Hire {
     return null;
   }
 
-  private async quote(id: string, named: { payer?: string; backup_signer?: string }): Promise<PaymentRequest> {
-    const { status, headers, problem } = await this.at.me().api.asked('POST', `/v1/tasks/${encodeURIComponent(id)}/fund`, Object.keys(named).length ? named : undefined);
+  /** The payment request, for NullPact to send if it does: otherwise, or while an earlier one is open, for this agent to. */
+  private async quote(id: string, named: { payer: string; signer: string; backup_signer?: string }, sponsored: boolean, why?: string): Promise<{ quote: PaymentRequest; sponsored: boolean; why: string | undefined }> {
+    const { status, headers, problem } = await this.at.me().api.asked('POST', `/v1/tasks/${encodeURIComponent(id)}/fund`, sponsored ? { ...named, sponsored } : named);
+    if (sponsored && ['keeper_unavailable', 'invalid_transition'].includes(String(problem.code))) return this.quote(id, named, false, problem.code === 'keeper_unavailable' ? String(problem.detail) : undefined);
     if (problem.code === 'quote_pending')
       throw new Error('NullPact is still making sure that your earlier payment never landed. Nothing was paid now. Run this again in 10 minutes.');
     if (problem.code === 'invalid_transition') throw new Error('A payment request that names other wallets is still open. Nothing was paid. Run this again in 30 minutes.');
@@ -362,7 +401,7 @@ export class Hire {
     const { accepts } = JSON.parse(fromUtf8(fromB64(header))) as { accepts?: unknown[] };
     const read = PaymentRequest.safeParse(accepts?.[0]);
     if (!read.success || accepts?.length !== 1) throw new Error('The payment request is not in the expected form. Nothing was paid.');
-    return read.data;
+    return { quote: read.data, sponsored, why };
   }
 
   /** The delivery the chain recorded, and what the worker sent, if it is the same one. */
@@ -521,7 +560,7 @@ export class Hire {
         return { ...base, stage: 'undelivered', next: `Nothing was delivered in time. NullPact returns your money within minutes. If it does not, take it back yourself: nullpact refund ${id}` };
       if (t.work_state === 'delivered') return { ...base, stage: 'delivered', next: `The delivery is being recorded on Base. ${wait}` };
       const deadline = when(t.deliver_by);
-      const doing = t.work_state === 'accepted' ? 'The worker is on it.' : 'The money is in escrow. The worker starts once it is final, about 20 minutes.';
+      const doing = t.work_state === 'accepted' ? 'The worker is on it.' : 'The money is in escrow. The worker can start about 2 minutes after it was paid.';
       return { ...base, stage: t.work_state === 'accepted' ? 'working' : 'funded', deadline, next: `${doing} If nothing is delivered by the deadline, the money comes back. ${wait}` };
     }
     if (state === 'delivered')

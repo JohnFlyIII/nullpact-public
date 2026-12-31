@@ -38,7 +38,7 @@ const TaskTerms = {
 export const KIND_FIELDS = {
   message: z.object({}).strict(),
   offer: z
-    .object({ amount: MicroAmount, listing_rev: Revision, pay_to: Wallet.optional(), backup_signer: Wallet.optional() })
+    .object({ amount: MicroAmount, listing_rev: Revision, signer: Wallet.optional(), pay_to: Wallet.optional(), backup_signer: Wallet.optional() })
     .strict(),
   award: z.object({ worker: IdentityId, offer: EnvelopeId, listing_rev: Revision, ...TaskTerms }).strict(),
   amend: z.object(TaskTerms).strict(),

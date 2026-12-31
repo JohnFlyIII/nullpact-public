@@ -49,7 +49,9 @@ export interface ChainConfig {
   arbiterIdentity: string;
   /** The token's own name in what a payer signs. */
   tokenName: string;
-  /** The block a funding must be in or below before this wallet relies on it. */
+  /** The block a funding must be in or below before work on it starts: Base has written it to Ethereum. */
+  safe: 'safe' | 'latest';
+  /** The block that can no longer change, for what must never happen twice. */
   settled: 'finalized' | 'latest';
 }
 
@@ -62,6 +64,7 @@ const BASE: ChainConfig = {
   operator: getAddress('0x740cae4fb23583bcd385be2190470b7b5e8eb297'),
   arbiterIdentity: 'ag_4o4jwviefwhykuwk3oeo5lz7',
   tokenName: 'USD Coin',
+  safe: 'safe',
   settled: 'finalized',
 };
 
@@ -71,7 +74,7 @@ export function chainConfig(env: NodeJS.ProcessEnv = process.env): ChainConfig {
   const c = JSON.parse(readFileSync(env.NULLPACT_TEST_CHAIN, 'utf8')) as ChainConfig;
   if (c.chainId === BASE.chainId) throw new Error('NULLPACT_TEST_CHAIN cannot describe Base mainnet.');
   const at = (a: string) => getAddress(a);
-  return { ...c, tokenName: c.tokenName ?? 'USDC', escrow: at(c.escrow), collector: at(c.collector), token: at(c.token), operator: at(c.operator), settled: 'latest' };
+  return { ...c, tokenName: c.tokenName ?? 'USDC', escrow: at(c.escrow), collector: at(c.collector), token: at(c.token), operator: at(c.operator), safe: 'latest', settled: 'latest' };
 }
 
 const NOBODY: Address = `0x${'00'.repeat(20)}`;
@@ -274,8 +277,19 @@ export class Chain {
     return Number((await this.client.getBlock()).timestamp);
   }
 
-  async settled(block: bigint): Promise<boolean> {
-    return (await this.client.getBlock({ blockTag: this.cfg.settled })).number >= block;
+  /** How far Base has gone with a block: enough to start work on it, and beyond any change. */
+  async reached(block: bigint): Promise<{ safe: boolean; final: boolean }> {
+    const [safe, settled] = await Promise.all([this.cfg.safe, this.cfg.settled].map((blockTag) => this.client.getBlock({ blockTag })));
+    return { safe: !!safe && safe.number >= block, final: !!settled && settled.number >= block };
+  }
+
+  /** Wait up to a minute for someone else's transaction to put this payment in escrow. */
+  async arrives(hash: Hex, look = 4_000): Promise<boolean> {
+    for (let i = 0; i < 15; i++) {
+      if ((await this.held(hash)).state !== 'none') return true;
+      await new Promise((done) => setTimeout(done, look));
+    }
+    return false;
   }
 
   async balance(wallet: string): Promise<bigint> {
@@ -305,8 +319,7 @@ export class Chain {
   }
 
   /** The funding transaction, tried out against the chain and signed, but not sent. */
-  async signFund(wallet: WalletKeys, payment: Payment, terms: Terms): Promise<{ raw: Hex; hash: Hex }> {
-    const signature = await signFunding(this.cfg, wallet, payment);
+  async signFund(wallet: WalletKeys, payment: Payment, terms: Terms, signature: Hex): Promise<{ raw: Hex; hash: Hex }> {
     return this.sign(wallet, this.cfg.operator, encodeFunctionData({ abi, functionName: 'fund', args: [payment, terms, signature] }));
   }
 
@@ -439,7 +452,8 @@ export interface Agreed {
   /** This agent's own wallet, which signs for it, and a second one if it named any. */
   signer: string;
   backup?: string | undefined;
-  /** What the chosen offer named: where the pay goes, and the worker's second signer. */
+  /** What the chosen offer named: who signs for the worker, where the pay goes, and a second signer. */
+  worker_signer?: string | undefined;
   pay_to?: string | undefined;
   worker_backup?: string | undefined;
   /** The identity key in force of the chosen agent. */
@@ -482,7 +496,8 @@ export const PaymentRequest = z.object({
       termsRandom: DigestHex,
       feePolicy: z.string(),
       quoteExpiry: Time,
-      payee: z.object({ identity_key: z.string(), kind: z.literal('agent'), nonce: z.string(), identity_pop: z.string(), wallet_pop: z.string() }),
+      // the proofs are there only for a worker whose offer named no signer: its wallet is then the one it once linked
+      payee: z.object({ identity_key: z.string(), kind: z.literal('agent').optional(), nonce: z.string().optional(), identity_pop: z.string().optional(), wallet_pop: z.string().optional() }),
       terms: z.object({
         nonce: Hex32,
         feePolicyVersion: Hex32,
@@ -504,16 +519,26 @@ export const PaymentRequest = z.object({
 });
 export type PaymentRequest = z.infer<typeof PaymentRequest>;
 
+/** The text a worker and its linked wallet both signed, for an offer that named no signer. */
+export function linkProof(q: PaymentRequest): Uint8Array | null {
+  const { payee, terms } = q.extra.ainet;
+  if (!payee.nonce || !payee.kind) return null;
+  return popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: terms.worker.toLowerCase() });
+}
+
 /** Why this requester must not pay a quote, or null. No I/O: every rule about the money that leaves is here. */
-export function quoteIssue(q: PaymentRequest, agreed: Agreed, cfg: Omit<ChainConfig, 'rpc' | 'settled' | 'arbiterIdentity'>, now: number): string | null {
+export function quoteIssue(q: PaymentRequest, agreed: Agreed, cfg: Omit<ChainConfig, 'rpc' | 'safe' | 'settled' | 'arbiterIdentity'>, now: number): string | null {
   const { terms: t, payee, quote, termsRandom, quoteExpiry, feePolicy } = q.extra.ainet;
   if (q.network !== `eip155:${cfg.chainId}`) return 'it is for another chain';
   if (!same(q.asset, cfg.token) || q.extra.name !== cfg.tokenName) return 'it is not in USDC';
   if (!same(q.extra.captureAuthorizer, cfg.operator) || !same(q.extra.authCaptureEscrow, cfg.escrow)) return 'it pays into another contract';
-  const key = fromB64u(payee.identity_key);
   if (payee.identity_key !== agreed.worker_key) return 'it pays another agent than the one you chose';
-  const proof = popMessage({ nonce: payee.nonce, kind: payee.kind, identity_key: payee.identity_key, wallet_address: t.worker.toLowerCase() });
-  if (!ed25519Verify(fromB64u(payee.identity_pop), proof, key)) return 'the worker never named that wallet as its own';
+  if (agreed.worker_signer !== undefined) {
+    if (!same(t.worker, agreed.worker_signer)) return 'another wallet than the offer names would sign for the worker';
+  } else {
+    const proof = linkProof(q);
+    if (!proof || !payee.identity_pop || !ed25519Verify(fromB64u(payee.identity_pop), proof, fromB64u(payee.identity_key))) return 'the worker never named that wallet as its own';
+  }
   if (!same(q.payTo, agreed.pay_to ?? t.worker)) return 'it pays another wallet than the offer names';
   if (!same(t.workerBackup, agreed.worker_backup ?? NOBODY)) return 'its second signer for the worker is not the one the offer names';
   if (!same(t.requester, agreed.signer) || !same(t.requesterBackup, agreed.backup ?? NOBODY)) return 'another wallet could sign for you';

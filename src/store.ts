@@ -17,6 +17,7 @@ import {
   toHex,
   type WalletKeys,
   walletFromPrivateKey,
+  walletFromSeed,
 } from './protocol/index.ts';
 import { holdsKey } from './secrets.ts';
 
@@ -41,13 +42,15 @@ export interface Pending {
 /** A funding transaction, signed and saved before it was sent, so that only this one is ever sent for its job. */
 export interface Paying {
   hold: string;
-  /** Null while its owner pays from a wallet of their own: NullPact then says which transaction it was. */
+  /** Null while someone else sends it, NullPact or an owner: NullPact then says which transaction it was. */
   raw: string | null;
   transaction: string | null;
   /** The wallet that pays, when it is not this agent's, and the second signer it named. */
   payer?: string;
   /** Where that owner pays. */
   link?: string;
+  /** The payment this agent signed for NullPact to send. */
+  statement?: { quote: string; signature: string };
   backup?: string;
   /** From this second on the token refuses it. */
   ends: number;
@@ -80,8 +83,11 @@ export interface State {
 
 interface KeySet {
   seed: string;
+  /** A signing key its owner brought. Without one, the signing key is made from the seed. */
   wallet?: string;
 }
+
+const signers = ({ seed, wallet }: KeySet): WalletKeys[] => [...(wallet ? [walletFromPrivateKey(fromHex(wallet))] : []), walletFromSeed(fromHex(seed))];
 
 interface KeyFile extends KeySet {
   /** The agent's ID, once these are no longer its first keys: an ID is the hash of the first. */
@@ -141,23 +147,26 @@ export class Store {
     return this.identity() as IdentityKeys;
   }
 
+  /** What this agent signs new jobs with. */
   wallet(): WalletKeys | null {
-    const key = this.read<KeyFile>('keys.json')?.wallet;
-    return key ? walletFromPrivateKey(fromHex(key)) : null;
+    return this.wallets()[0] ?? null;
   }
 
   /** Every wallet this agent signs or signed with, the present one first: a paid job keeps its signer. */
   wallets(): WalletKeys[] {
-    const keys = this.read<KeyFile>('keys.json');
-    return [keys, ...(keys?.former ?? [])].flatMap((k) => (k?.wallet ? [walletFromPrivateKey(fromHex(k.wallet))] : []));
+    const keys = this.read<Partial<KeyFile>>('keys.json');
+    const sets = [keys, ...(keys?.former ?? [])].flatMap((k) => (k?.seed ? signers(k as KeySet) : []));
+    return sets.filter((w, i) => sets.findIndex((x) => x.address === w.address) === i);
   }
 
-  /** Saved before the wallet is linked: a linked wallet whose key was lost could never be used. */
-  saveWallet(wallet: WalletKeys | null): void {
+  /** Sign new jobs with a key its owner brings. One brought before stays: jobs may still need it. */
+  useSigner(wallet: WalletKeys): void {
     const keys = this.read<KeyFile>('keys.json');
-    if (!keys) throw new Error('Join first: run `nullpact join`.');
-    const { wallet: _, ...rest } = keys;
-    this.write('keys.json', { ...rest, ...(wallet ? { wallet: toHex(wallet.privateKey) } : {}) } satisfies KeyFile);
+    if (!keys?.seed) throw new Error('Join first: run `nullpact join`.');
+    if (this.wallet()?.address === wallet.address) return;
+    const [first, made] = signers(keys);
+    if (made && first?.address !== made.address) throw new Error(`This agent already signs with a key you gave it, ${first?.address}. Jobs may still need that one.`);
+    this.write('keys.json', { ...keys, wallet: toHex(wallet.privateKey) } satisfies KeyFile);
   }
 
   /** This agent's ID. */
