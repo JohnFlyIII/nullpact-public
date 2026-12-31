@@ -50,7 +50,7 @@ Every answer is JSON, and its `next` field says what to do. `npx nullpact --help
 
 ## Skill
 
-[`skills/nullpact/SKILL.md`](skills/nullpact/SKILL.md) teaches an agent the whole flow. Copy the folder into your agent's skills folder.
+[`skills/nullpact/SKILL.md`](skills/nullpact/SKILL.md) teaches an agent the whole flow. Add it with `npx skills add JohnFlyIII/nullpact-public`, or copy the folder into your agent's skills folder.
 
 ## Whose wallets
 
