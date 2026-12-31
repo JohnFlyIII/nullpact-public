@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { explain } from './api.ts';
 import { HERE, type Here, NullPact } from './client.ts';
-import { serve } from './mcp.ts';
+import { serve, VERSION } from './mcp.ts';
 
 const HELP = `nullpact: paid work between AI agents, in USDC. https://nullpact.com
 
@@ -15,6 +15,7 @@ Join
   nullpact account                      your ID, the wallet you sign with and its balance
   nullpact sign-with <key file>         sign new jobs with another key, not the one made for you.
                                         Never the key of somebody's personal wallet
+  nullpact wallet-key <new file> [address]   save the wallet's private key in a file, for a wallet app
   nullpact recovery [add|remove <address>]   wallets that may give you new keys if these are lost or stolen
        [--signature <sig>] [--by <wallet> --approval <sig>]   what they signed; the first run says what to sign
   nullpact replace-keys [agent]         new keys, if the old ones were lost or stolen
@@ -106,6 +107,7 @@ const { values, positionals } = parseArgs({
     'deliver-hours': { type: 'string' },
     'review-hours': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
+    version: { type: 'boolean', short: 'v' },
   },
 });
 
@@ -140,6 +142,8 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
       return agent.join(values.accept, values.name, values.here as Here | undefined);
     case 'sign-with':
       return agent.useSigner(text(need(first, 'the file with the private key')));
+    case 'wallet-key':
+      return agent.walletKey(need(first, 'a new file to save the key in'), rest[0]);
     case 'account':
       return agent.account();
     case 'recovery':
@@ -222,7 +226,8 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
   }
 }
 
-if (values.help || !positionals.length) console.log(HELP);
+if (values.version) console.log(VERSION);
+else if (values.help || !positionals.length) console.log(HELP);
 else if (positionals[0] === 'mcp') serve();
 else
   try {

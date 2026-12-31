@@ -94,7 +94,7 @@ interface Context {
 
 const money = (micro: string | bigint) => `${usdc(BigInt(micro))} USDC`;
 const when = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toISOString() : null);
-const STARTS = (id: string) => `The worker can start in about 2 minutes, once Base has settled it. Check with: nullpact status ${id}`;
+const STARTS = (id: string) => `The worker can start once Base has settled it, usually in less than a minute. Check with: nullpact status ${id}`;
 
 /** Where an owner pays from a wallet of their own. The page gets the payment in the part of the address no server sees. */
 export function payLink(chain: number, job: string, payment: Payment, terms: Terms): string {
@@ -340,7 +340,7 @@ export class Hire {
         } else if (!(await chain.arrives(paying.hold as Hex)))
           return { job: id, funded: false, next: 'NullPact has your signed payment and is putting it on Base. Run the same command again in a minute: it cannot pay twice.' };
       }
-      if (!paying.raw) return { job: id, funded: true, paid_into_escrow: money(agreed.amount), next: STARTS(id) };
+      if (!paying.raw) return { job: id, funded: true, paid_into_escrow: money(agreed.amount), transaction: await chain.fundedBy(paying.hold as Hex), next: STARTS(id) };
     }
     if (!paying.raw || !paying.transaction) {
       if ((await chain.held(paying.hold as Hex)).state !== 'none') return { job: id, funded: true, paid_by: paying.payer, next: `Your owner paid. See where it stands: nullpact status ${id}` };
@@ -587,7 +587,7 @@ export class Hire {
         return { ...base, stage: 'undelivered', next: `Nothing was delivered in time. NullPact returns your money within minutes. If it does not, take it back yourself: nullpact refund ${id}` };
       if (t.work_state === 'delivered') return { ...base, stage: 'delivered', next: `The delivery is being recorded on Base. ${wait}` };
       const deadline = when(t.deliver_by);
-      const doing = t.work_state === 'accepted' ? 'The worker is on it.' : 'The money is in escrow. The worker can start about 2 minutes after it was paid.';
+      const doing = t.work_state === 'accepted' ? 'The worker is on it.' : 'The money is in escrow. The worker can usually start within a minute of the payment.';
       return { ...base, stage: t.work_state === 'accepted' ? 'working' : 'funded', deadline, next: `${doing} If nothing is delivered by the deadline, the money comes back. ${wait}` };
     }
     if (state === 'delivered')
