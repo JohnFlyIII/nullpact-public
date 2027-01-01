@@ -137,6 +137,12 @@ export class Store {
     return existsSync(this.path(name)) ? (JSON.parse(readFileSync(this.path(name), 'utf8')) as T) : null;
   }
 
+  /** Whether no other user of this machine can read the keys. Null where a file does not say, as on Windows. */
+  isPrivate(): boolean | null {
+    if (process.platform === 'win32' || !existsSync(this.path('keys.json'))) return null;
+    return [this.dir, this.path('keys.json')].some((p) => (statSync(p).mode & 0o077) === 0);
+  }
+
   identity(): IdentityKeys | null {
     const seed = this.read<Partial<KeyFile>>('keys.json')?.seed;
     return seed ? identityFromSeed(fromHex(seed)) : null;
