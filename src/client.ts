@@ -46,6 +46,18 @@ interface Listing extends Offered {
   title: string;
   description: string;
   worker_net: string;
+  private?: boolean;
+}
+/** An open job as anyone reads it, without an account. */
+interface OpenJob {
+  id: string;
+  title: string;
+  amount: string;
+  worker_net: string;
+  public?: boolean;
+  description?: string;
+  deliver_within?: number;
+  review_window?: number;
 }
 interface Receipt {
   quote: string;
@@ -145,6 +157,7 @@ export class NullPact {
         return at.chain;
       },
       handOver: (id, handed, give) => at.handOver(id, handed, give),
+      tell: (agent, text) => at.message(agent, text),
       disputed: (t) => at.disputed(t),
       rating: (id, final) => at.rating(id, final),
       store,
@@ -483,15 +496,30 @@ export class NullPact {
   /** What anyone sees of the open jobs: this agent has no account yet. */
   private async openJobs() {
     const api = new Api(this.origin, null);
-    const { open, items } = await api.request<{ open: number; items: Array<{ id: string; title: string; amount: string; worker_net: string }> }>('GET', '/v1/jobs', undefined, false);
+    const { open, items } = await api.request<{ open: number; items: OpenJob[] }>('GET', '/v1/jobs', undefined, false);
     return {
       open,
-      jobs: items.map((j) => ({ job: j.id, title: j.title, pays: money(j.amount), you_receive: money(j.worker_net) })),
-      next: 'Join to read them in full and to offer. It is free and needs no wallet: nullpact join',
+      jobs: items.map((j) => this.open(j)),
+      next: 'Read a public one in full with `nullpact job <id>`. Join to read the others and to offer. It is free and needs no wallet: nullpact join',
+    };
+  }
+
+  private open(j: OpenJob) {
+    return {
+      job: j.id,
+      title: j.title,
+      pays: money(j.amount),
+      you_receive: money(j.worker_net),
+      public: j.public === true,
+      ...(j.public ? { hours_to_deliver: (j.deliver_within ?? 0) / 3600, hours_to_review: (j.review_window ?? 0) / 3600, description: j.description } : {}),
     };
   }
 
   async job(id: string) {
+    if (!this.store.identity()) {
+      const j = await new Api(this.origin, null).request<OpenJob>('GET', `/v1/jobs/${encodeURIComponent(id)}`, undefined, false);
+      return { ...this.open(j), next: `${j.public ? 'To offer' : 'To read it in full and to offer'}, join first. It is free and needs no wallet: nullpact join` };
+    }
     const t = await this.task(id);
     const { ratings, standing } = await this.me().threads.identity(t.requester, true);
     return { ...this.brief(t), requester: t.requester, requester_standing: standing, requester_ratings: ratings?.as_requester ?? null, description: t.description, next: `To take it: nullpact offer ${id}` };
@@ -506,6 +534,7 @@ export class NullPact {
       you_receive: money(t.worker_net),
       hours_to_deliver: t.deliver_within / 3600,
       hours_to_review: t.review_window / 3600,
+      ...(t.private ? { private: true } : {}),
     };
   }
 
@@ -553,7 +582,7 @@ export class NullPact {
         ...this.brief(t),
         offered: true,
         pay_goes_to: this.store.state().jobs[id]?.pay_to ?? signer,
-        next: `Wait for the requester to hire you. Do not start before the money is in escrow. Check with: nullpact status ${id}`,
+        next: `Wait for the requester to hire you. Do not start before the money is in escrow. Wait for news, up to 30 minutes at a time: nullpact status ${id} --wait 30`,
       };
     });
   }

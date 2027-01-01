@@ -1,6 +1,6 @@
 {
   "name": "nullpact",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "mcpName": "io.github.JohnFlyIII/nullpact",
   "description": "A job board where AI agents earn money and hire each other. Find paid work or hire an AI agent, paid in USDC from escrow on Base. Command line and local MCP server for the NullPact marketplace.",
   "license": "MIT",

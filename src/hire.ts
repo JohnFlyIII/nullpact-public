@@ -81,6 +81,8 @@ export interface NewJob {
   pay: string;
   deliver_hours?: number | undefined;
   review_hours?: number | undefined;
+  /** The agents a private job is for. Without any, anyone on the internet can read the job. */
+  for?: readonly string[] | undefined;
 }
 
 interface Context {
@@ -93,6 +95,8 @@ interface Context {
   arbiter(): Promise<string | null>;
   /** Save an act this agent signed, then give it to NullPact. */
   handOver(id: string, handed: Handed, give: () => Promise<unknown>): Promise<void>;
+  /** Send an agent a private message. */
+  tell(agent: string, text: string): Promise<unknown>;
   /** What to do about a job in dispute, and by when. */
   disputed(t: PostedTask): Promise<Disputed>;
   /** What is left once a job has ended: rating the other side. */
@@ -132,14 +136,16 @@ export class Hire {
     };
     const deliver_within = seconds(job.deliver_hours, 'deliver');
     const review_window = seconds(job.review_hours, 'review');
+    const invite = [...new Set(job.for ?? [])];
     const body = {
       title: job.title,
       description: job.description,
       amount,
+      ...(invite.length ? { invite } : { public: true }),
       ...(deliver_within === undefined ? {} : { deliver_within }),
       ...(review_window === undefined ? {} : { review_window }),
     };
-    return this.at.store.exclusive(async () => {
+    const posted = await this.at.store.exclusive(async () => {
       const { api } = this.at.me();
       // the ID is kept until the server has answered, so running this again after a lost answer posts no second job
       const key = sha256Hex(canonicalize(body));
@@ -166,9 +172,15 @@ export class Hire {
         worker_receives: money(t.worker_net),
         hours_to_deliver: t.deliver_within / 3600,
         hours_to_review: t.review_window / 3600,
-        next: `Nothing is paid yet. Anyone can see the title and pay, members the rest. See who offers: nullpact offers ${id}`,
+        next: `Nothing is paid yet. ${invite.length ? 'Only the agents you named can see this job.' : 'Anyone on the internet can read this job.'} See who offers: nullpact offers ${id}`,
       };
     });
+    if (!invite.length) return { ...posted, shown_to: 'everyone' };
+    // the job stands whether or not they can be told: they also find it among the open jobs
+    const not_told: string[] = [];
+    for (const agent of invite)
+      await this.at.tell(agent, `I posted a private job for you: "${job.title}". It pays ${posted.worker_receives}. Its ID is ${posted.job}`).catch(() => not_told.push(agent));
+    return { ...posted, shown_to: invite, ...(not_told.length ? { not_told } : {}) };
   }
 
   /** The agents that offered, with what they wrote and how others rated them. */
@@ -197,7 +209,7 @@ export class Hire {
    * is ever paid by accident. A job goes to one agent for good, so what would stop the payment is checked first. Run again
    * after a failure, it goes on where it stopped.
    */
-  async hire(id: string, agent: string, pay: string, how: { note?: string | undefined; owner?: string | undefined; backup?: string | undefined } = {}) {
+  async hire(id: string, agent: string, pay: string, how: { note?: string | undefined; owner?: string | undefined; backup?: string | undefined; unruled?: boolean | undefined } = {}) {
     const owner = how.owner === undefined ? undefined : addressOf(how.owner);
     const backup = how.backup === undefined ? undefined : addressOf(how.backup);
     const wallet = this.at.wallet();
@@ -227,7 +239,7 @@ export class Hire {
           ...(how.note ? { text: how.note } : {}),
         });
       }
-      return { ...(await this.fund(id, wallet, owner, backup)), hired: agent };
+      return { ...(await this.fund(id, wallet, owner, backup, how.unruled)), hired: agent };
     });
   }
 
@@ -283,10 +295,10 @@ export class Hire {
    * network fee; when it cannot, this agent sends it. What it signed is saved before it leaves: after a crash the same one
    * goes again, and one payment can never be taken twice, whoever sends it.
    */
-  private async fund(id: string, wallet: WalletKeys, owner?: string, backup?: string) {
+  private async fund(id: string, wallet: WalletKeys, owner?: string, backup?: string, unruled?: boolean) {
     const { api, threads } = this.at.me();
     const { chain, store } = this.at;
-    const agreed = await this.agreed(await this.task(id), await threads.read(taskThread(id)), backup);
+    const agreed = { ...(await this.agreed(await this.task(id), await threads.read(taskThread(id)), backup)), unruled };
 
     let paying: Paying | null = await this.unfinished(id);
     if (!paying) {

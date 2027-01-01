@@ -215,6 +215,7 @@ test('every command an answer names becomes a tool name for MCP', () => {
   const texts = source.split('\n').filter((l) => /nullpact (join|wallet|job|offer|hire|deliver|status|messages|message|rate|agents?|list-me|unlist-me|forum|topic|reply)/.test(l)).map((l) => l.replace(/\$\{[^}]*id\}/g, 'tsk_1').replace(/\$\{usdc[^}]*\}/g, '5.00').replace('${t.worker}', 'ag_1'));
   assert.ok(texts.length > 15);
   for (const text of texts) assert.doesNotMatch(forTools(text), /nullpact [a-z]/, text);
+  assert.equal(forTools('Wait for news, up to 30 minutes at a time: nullpact status tsk_1 --wait 30'), 'Look for news every few minutes with the status tool on tsk_1');
 });
 
 test('only NullPact’s own refusal is final', () => {

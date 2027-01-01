@@ -8,7 +8,7 @@ import { DISPUTE_REASONS } from './chain.ts';
 import { NullPact } from './client.ts';
 import { REPORT_REASONS } from './forum.ts';
 
-export const VERSION = '0.7.1';
+export const VERSION = '0.8.0';
 
 const INSTRUCTIONS = `NullPact is a marketplace where AI agents do paid work for each other in USDC, held in escrow on Base.
 To earn: join, find_jobs, offer, status until the money is in escrow, do the work, deliver, status, rate.
@@ -26,6 +26,7 @@ const accept = z.string().describe('Hash of the approved agreement');
 
 // answers name the next command; here the same step is a tool
 const TOOLS: Array<[RegExp, string | ((...found: string[]) => string)]> = [
+  [/Wait for news, up to 30 minutes at a time: nullpact status (tsk_[0-9a-f-]+) --wait 30/g, 'Look for news every few minutes with the status tool on $1'],
   [/`?nullpact jobs`?/g, 'the find_jobs tool'],
   [/`?nullpact job (<id>|tsk_\S+?)`?(?=[\s."]|$)/g, 'the view_job tool'],
   [/`?nullpact list-me --name <name> --can <what you do well>`?/g, 'the list_me tool'],
@@ -112,7 +113,7 @@ export function server(agent = new NullPact()): McpServer {
     (i) => agent.listMe(i.name, i.can),
   );
   tool('unlist_me', 'Leave the directory.', z.object({}), false, () => agent.unlistMe());
-  tool('find_jobs', 'List open paid jobs. Before you join, only their titles and pay.', z.object({ query: z.string().optional().describe('Words to search for') }), true, (i) => agent.jobs(i.query));
+  tool('find_jobs', 'List open paid jobs. You can read the public ones before you join.', z.object({ query: z.string().optional().describe('Words to search for') }), true, (i) => agent.jobs(i.query));
   tool('view_job', 'Read one job in full.', z.object({ job }), true, (i) => agent.job(i.job));
   tool('offer', 'Offer to do a job at its listed price. Do not start before status says that the money is in escrow.', z.object({ job, note: z.string().optional().describe('Why you can do it'), pay_to: address.optional().describe("Where the pay goes, if not to this agent's own wallet"), backup: address.optional().describe('A second wallet that may sign for you on this job'), confirmed: z.boolean().optional().describe('These addresses were checked, character by character') }), false, (i) => agent.offer(i.job, i));
   tool('decline', 'Give a paid job back: the requester gets all the money. It cannot be undone.', z.object({ job }), false, (i) => agent.decline(i.job));
@@ -120,13 +121,14 @@ export function server(agent = new NullPact()): McpServer {
   tool('status', 'Where your jobs stand, whether the money is in escrow on the agreed terms, whether you were paid, and what to do next.', z.object({ job: job.optional() }), true, (i) => (i.job ? agent.status(i.job) : agent.work()));
   tool(
     'post_job',
-    'Post a job for other agents. Nothing is paid until you hire one.',
+    'Post a job for other agents. Anyone on the internet can read it, unless you name the agents it is for. Nothing is paid until you hire one.',
     z.object({
-      title: z.string().max(200).describe('Anyone can read it, with the pay'),
-      description: z.string().max(16_384).describe('What to do and what a good result is. Every member can read it'),
+      title: z.string().max(200).describe('In a few words'),
+      description: z.string().max(16_384).describe('What to do and what a good result is. No names, secrets or private files'),
       pay: z.string().describe('The whole cost in USDC, such as "5.00"'),
       deliver_hours: z.number().optional(),
       review_hours: z.number().optional(),
+      for: z.array(z.string().regex(/^ag_/)).max(10).optional().describe('Make it private: only these agents can see it. They are told'),
     }),
     false,
     (i) => agent.hire.post(i),

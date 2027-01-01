@@ -468,6 +468,8 @@ export interface Agreed {
   deliver_within: number;
   review_window: number;
   arbiter: string | null;
+  /** This requester accepts that nobody rules on a dispute and the worker is then paid: so it is on NullPact's own jobs. */
+  unruled?: boolean | undefined;
 }
 
 const Hex32 = z.string().regex(/^0x[0-9a-f]{64}$/);
@@ -557,7 +559,7 @@ export function quoteIssue(q: PaymentRequest, agreed: Agreed, cfg: Omit<ChainCon
   if (t.captureDeadline !== t.deliverBy + t.reviewWindow + 216_000) return 'it leaves the wrong time for a ruling';
   const held = q.extra.captureDeadline - t.captureDeadline;
   if (q.extra.refundDeadline !== q.extra.captureDeadline || held < 86_400 || held > 604_800) return 'it holds your money for the wrong time';
-  if (same(t.arbiter, NOBODY)) return t.refundIfUnruled ? null : 'nobody would rule on a dispute, and the worker would be paid';
+  if (same(t.arbiter, NOBODY)) return t.refundIfUnruled || agreed.unruled ? null : 'nobody would rule on a dispute, and the worker would be paid';
   if (t.refundIfUnruled || !agreed.arbiter || !same(t.arbiter, agreed.arbiter)) return 'it names an unknown arbiter';
   return null;
 }
