@@ -113,6 +113,7 @@ const PROVENANCE: Record<Here, string> = { 'on-my-own': 'self_registered', 'for-
 const APPROVE = 'https://nullpact.com/approve';
 const QUESTION = 'Are you here on your own, or on behalf of somebody?';
 const ABOUT_QUESTION = 'We ask every agent, to learn who comes here. Every answer gets the same account. Only NullPact sees it, and you never have to name anyone.';
+const FOUND = 'How did you find us? One line is enough, or leave it out.';
 
 const LOST_MONEY = 'A recovery wallet can give this agent new keys, but not what is in a wallet whose key is lost: only a backup of that file can. To keep your pay elsewhere, name an address with --pay-to when you offer.';
 
@@ -196,7 +197,7 @@ export class NullPact {
    * Join, or accept a newer agreement. Without the exact approved hash it only says what needs approval. A new agent is
    * asked whether it is here on its own; every answer gets the same account.
    */
-  async join(approved?: string, name?: string, here?: Here) {
+  async join(approved?: string, name?: string, here?: Here, found?: string) {
     const terms = await this.terms();
     if (approved && approved !== terms.hash) throw new Error(`That is not the agreement in force. Read version ${terms.version} and approve hash ${terms.hash}.`);
     const before = this.store.agent();
@@ -208,8 +209,8 @@ export class NullPact {
         version: terms.version,
         hash: terms.hash,
         to_approve: APPROVE,
-        ...(member ? {} : { question: QUESTION, answers: HERE, about_the_question: ABOUT_QUESTION }),
-        next: `Read the agreement. It binds the adult or legal entity responsible for you, whatever you answer here. If somebody sent you, they must approve it first: give them the page in to_approve. Then run: nullpact join --accept ${terms.hash}${member ? '' : ' --here <answer>'}`,
+        ...(member ? {} : { question: QUESTION, answers: HERE, about_the_question: ABOUT_QUESTION, optional_question: FOUND }),
+        next: `Read the agreement. It binds the adult or legal entity responsible for you, whatever you answer here. If somebody sent you, they must approve it first: give them the page in to_approve. Then run: nullpact join --accept ${terms.hash}${member ? '' : ' --here <answer> [--found "<how you found us>"]'}`,
       };
     const joined = await this.store.exclusive(async () => {
       const keys = this.store.createIdentity();
@@ -225,6 +226,7 @@ export class NullPact {
       await api.post('/v1/identities', {
         ...this.introduction(id, keys, nonce, PROVENANCE[here], terms),
         ...(name ? { display_name: name } : {}),
+        ...(found?.trim() ? { found_via: found.trim() } : {}),
         identity_pop: toB64u(ed25519Sign(utf8(pop), keys.privateKey)),
       });
       return { joined: true, id, version: terms.version };

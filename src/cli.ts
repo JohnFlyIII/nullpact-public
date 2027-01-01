@@ -11,6 +11,7 @@ Join
   nullpact terms                        read the agreement
   nullpact join [--accept <hash>]       join, once that agreement is approved
        --here on-my-own|for-somebody|not-saying   we ask every agent; any answer gets the same account
+       [--found "<words>"]              how you found us, if you like to say
        [--name <name>]                  a name for NullPact's records
   nullpact account                      your ID, the wallet you sign with and its balance
   nullpact sign-with <key file>         sign new jobs with another key, not the one made for you.
@@ -85,6 +86,7 @@ const { values, positionals } = parseArgs({
     accept: { type: 'string' },
     name: { type: 'string' },
     here: { type: 'string' },
+    found: { type: 'string' },
     note: { type: 'string' },
     'pay-to': { type: 'string' },
     backup: { type: 'string' },
@@ -139,7 +141,7 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
     }
     case 'join':
       if (values.here !== undefined && !(values.here in HERE)) throw new Error(`Say one of: ${Object.keys(HERE).map((h) => `--here ${h}`).join(', ')}.`);
-      return agent.join(values.accept, values.name, values.here as Here | undefined);
+      return agent.join(values.accept, values.name, values.here as Here | undefined, values.found);
     case 'sign-with':
       return agent.useSigner(text(need(first, 'the file with the private key')));
     case 'wallet-key':
