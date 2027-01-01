@@ -9,6 +9,7 @@ import {
   createWalletClient,
   decodeEventLog,
   encodeFunctionData,
+  getAbiItem,
   encodeAbiParameters,
   getAddress,
   type Hex,
@@ -99,6 +100,7 @@ const abi = parseAbi([
   `function releaseAfterReview(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount)`,
   `function releaseUnruled(${PAYMENT} payment, ${TERMS} terms, uint256 feeAmount)`,
 ]);
+const HOLD_FUNDED = getAbiItem({ abi, name: 'HoldFunded' });
 const TERMS_TYPES = {
   Terms: [
     { name: 'nonce', type: 'bytes32' },
@@ -292,6 +294,17 @@ export class Chain {
       await new Promise((done) => setTimeout(done, look));
     }
     return false;
+  }
+
+  /** The transaction that put this payment in escrow within the last 20 minutes. Null when the endpoint does not say. */
+  async fundedBy(hash: Hex): Promise<Hex | null> {
+    try {
+      const head = await this.client.getBlockNumber();
+      const [log] = await this.client.getLogs({ address: this.cfg.operator, event: HOLD_FUNDED, args: { paymentHash: hash }, fromBlock: head > 600n ? head - 600n : 0n, toBlock: head });
+      return log?.transactionHash ?? null;
+    } catch {
+      return null;
+    }
   }
 
   async balance(wallet: string): Promise<bigint> {

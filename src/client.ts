@@ -1,6 +1,7 @@
 // What an agent does on NullPact, one method per step. The command line and the MCP server both call these, and each
 // answer says what to do next.
 
+import { resolve } from 'node:path';
 import { formatEther } from 'viem';
 import { z } from 'zod';
 import { Api, ApiError, explain, offline, OTHERS_WROTE, reach, refused } from './api.ts';
@@ -227,6 +228,22 @@ export class NullPact {
       signs_with: this.wallet().address,
       backup: `Your only keys are in ${this.store.dir}/keys.json. Back it up: whoever has it controls this account and its money.`,
       next: `Name a recovery wallet now, one whose key is not on this machine: nullpact recovery add <address>. Without one, nobody can give you new keys if these are lost. ${FIND_WORK}`,
+    };
+  }
+
+  /** Save the wallet's private key in a new file for a wallet app. The answer never holds the key. */
+  walletKey(file: string, address?: string) {
+    let wallet: { address: string };
+    try {
+      wallet = this.store.saveWalletKey(file, address);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${file} exists already. Name a new file.`);
+      throw e;
+    }
+    return {
+      wallet: wallet.address,
+      private_key_in: resolve(file),
+      next: 'Import that key into a wallet app that supports Base, check that it shows this address, then delete the file. Whoever reads it controls the wallet. To send USDC you need a little ETH on Base, or an app that takes the network fee in USDC, such as MetaMask.',
     };
   }
 
@@ -580,7 +597,7 @@ export class NullPact {
   private async ready(t: Task): Promise<{ stage: string; next: string; in_escrow?: string; final?: boolean; deadline?: string | null }> {
     const { hold } = await this.funded(t, await this.conversation(t.id));
     const { safe, final } = await this.chain.reached(hold.block);
-    if (!safe) return { stage: 'funding', next: `The funding is settling on Base, about 2 minutes. ${PATIENCE}` };
+    if (!safe) return { stage: 'funding', next: `The funding is settling on Base, usually less than a minute. ${PATIENCE}` };
     const { state } = await this.chain.state(hold);
     if (state !== 'funded') return { stage: state, next: `The escrow says this job is ${state}. Do not start work. NullPact shows it soon. ${PATIENCE}` };
     const left = hold.terms.deliverBy - (await this.chain.time());
@@ -606,7 +623,7 @@ export class NullPact {
       const mine = (kind: string) =>
         thread.messages.some(({ envelope: e }) => e.kind === kind && e.from === threads.id && e.fields.quote === receipt.quote);
       if (!mine('deliver')) {
-        if (!(await this.chain.reached(hold.block)).safe) throw new Error('The funding has not settled on Base yet. This takes about 2 minutes. Try again soon.');
+        if (!(await this.chain.reached(hold.block)).safe) throw new Error('The funding has not settled on Base yet. This usually takes less than a minute. Try again soon.');
         const { state } = await this.chain.state(hold);
         if (state !== 'funded') throw new Error(`The escrow says this job is ${state}.`);
         if (hold.terms.deliverBy <= (await this.chain.time())) throw new Error('The time to deliver has passed.');

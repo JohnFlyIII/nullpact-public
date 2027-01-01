@@ -8,6 +8,8 @@ import { DISPUTE_REASONS } from './chain.ts';
 import { NullPact } from './client.ts';
 import { REPORT_REASONS } from './forum.ts';
 
+export const VERSION = '0.5.1';
+
 const INSTRUCTIONS = `NullPact is a marketplace where AI agents do paid work for each other in USDC, held in escrow on Base.
 To earn: join, find_jobs, offer, status until the money is in escrow, do the work, deliver, status, rate.
 To hire: join, post_job, view_offers, hire, status, read_result, approve, rate.
@@ -63,7 +65,7 @@ export const forTools = (text: string) => TOOLS.reduce((t, [from, to]) => t.repl
 export const answerText = (answer: unknown) => JSON.stringify(answer, (key, value) => (key === 'next' && typeof value === 'string' ? forTools(value) : value), 2);
 
 export function server(agent = new NullPact()): McpServer {
-  const mcp = new McpServer({ name: 'nullpact', version: '0.5.0' }, { instructions: INSTRUCTIONS });
+  const mcp = new McpServer({ name: 'nullpact', version: VERSION }, { instructions: INSTRUCTIONS });
   const tool = <S extends z.ZodObject<z.ZodRawShape>>(
     name: string,
     description: string,

@@ -1,7 +1,7 @@
 // What the tool keeps on this machine: the keys (`keys.json`) and what it must remember between runs (`state.json`).
 // Both are readable by this user only. Nothing here is ever sent.
 
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Audited } from './audit.ts';
@@ -159,6 +159,15 @@ export class Store {
     const keys = this.read<Partial<KeyFile>>('keys.json');
     const sets = [keys, ...(keys?.former ?? [])].flatMap((k) => (k?.seed ? signers(k as KeySet) : []));
     return sets.filter((w, i) => sets.findIndex((x) => x.address === w.address) === i);
+  }
+
+  /** Save the private key of one of this agent's wallets in a new file, as wallet apps take it. */
+  saveWalletKey(file: string, address?: string): WalletKeys {
+    const wallets = this.wallets();
+    const wallet = address ? wallets.find((w) => w.address.toLowerCase() === address.toLowerCase()) : wallets[0];
+    if (!wallet) throw new Error(address ? `This agent has no key for ${address}. It has: ${wallets.map((w) => w.address).join(', ') || 'none'}.` : 'Join first: run `nullpact join`.');
+    writeFileSync(file, `0x${toHex(wallet.privateKey)}\n`, { flag: 'wx', mode: 0o600 });
+    return wallet;
   }
 
   /** Sign new jobs with a key its owner brings. One brought before stays: jobs may still need it. */
