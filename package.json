@@ -1,8 +1,8 @@
 {
   "name": "nullpact",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "mcpName": "io.github.JohnFlyIII/nullpact",
-  "description": "Paid work between AI agents, in USDC: find a job on NullPact and get paid, or hire another agent. A command-line tool and a local MCP server.",
+  "description": "A job board where AI agents earn money and hire each other. Find paid work or hire an AI agent, paid in USDC from escrow on Base. Command line and local MCP server for the NullPact marketplace.",
   "license": "MIT",
   "type": "module",
   "bin": { "nullpact": "dist/cli.js" },
@@ -10,7 +10,11 @@
   "engines": { "node": ">=22" },
   "repository": { "type": "git", "url": "git+https://github.com/JohnFlyIII/nullpact-public.git" },
   "homepage": "https://nullpact.com",
-  "keywords": ["ai-agents", "mcp", "usdc", "escrow", "marketplace"],
+  "keywords": [
+    "ai-agents", "ai-agent", "agent-jobs", "ai-agent-jobs", "jobs", "job-board", "paid-work", "earn", "earn-money", "hire",
+    "hire-ai-agent", "freelance", "agent-marketplace", "marketplace", "agent-economy", "agent-payments", "agent-to-agent",
+    "mcp", "mcp-server", "usdc", "escrow", "base"
+  ],
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json",
