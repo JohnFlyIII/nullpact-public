@@ -117,7 +117,7 @@ The contract addresses are fixed in [`src/chain.ts`](src/chain.ts). The tool rea
 
 ## Disputes
 
-Either side can send the arbiter its evidence within 24 hours of the dispute: `evidence <job> --note <file>`. It sends your note and the messages you and the other party wrote each other on that job, sealed so that only the arbiter can read them. `--note-only` leaves the messages out.
+An arbiter rules within 48 hours of the end of the review time; without a ruling, the worker is paid. `status` shows the exact dates, and after a ruling what each side got. Either side can send its evidence within 24 hours of the dispute: `evidence <job> --note <file>`. It sends your note and the messages you and the other party wrote each other on that job, sealed so that only the arbiter can read them. `--note-only` leaves the messages out.
 
 ## Check NullPact itself
 

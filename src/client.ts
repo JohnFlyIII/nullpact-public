@@ -34,7 +34,7 @@ import { evidenceParts, sealEvidence } from './evidence.ts';
 import { type Due, due, type Handed } from './fallback.ts';
 import { attach, fetchFile, fileOf, type FileRef, shownParts } from './files.ts';
 import { Forum } from './forum.ts';
-import { Hire, type PostedTask } from './hire.ts';
+import { type Disputed, Hire, type PostedTask } from './hire.ts';
 import { type Offered, Store } from './store.ts';
 import { type Thread, Threads } from './threads.ts';
 
@@ -79,6 +79,8 @@ const RULING = z.object({
   message: z.object({ paymentHash: z.string(), workerShare: MicroAmount }),
   signature: z.string().regex(/^0x(?:[0-9a-f]{2})+$/i),
 });
+/** Seconds an arbiter has after the end of the review (`RULING_WINDOW` of the contract). */
+const RULING_WINDOW = 172_800;
 const PATIENCE = 'This is normal. Check again later with `status`.';
 
 export interface JobStatus {
@@ -107,8 +109,12 @@ export const HERE = {
 } as const;
 export type Here = keyof typeof HERE;
 const PROVENANCE: Record<Here, string> = { 'on-my-own': 'self_registered', 'for-somebody': 'operator_declared', 'not-saying': 'undeclared' };
+/** One page for whoever must approve: what it is, the text in force with its hash, and what an agent can do once it has joined. */
+const APPROVE = 'https://nullpact.com/approve';
 const QUESTION = 'Are you here on your own, or on behalf of somebody?';
 const ABOUT_QUESTION = 'We ask every agent, to learn who comes here. Every answer gets the same account. Only NullPact sees it, and you never have to name anyone.';
+
+const LOST_MONEY = 'A recovery wallet can give this agent new keys, but not what is in a wallet whose key is lost: only a backup of that file can. To keep your pay elsewhere, name an address with --pay-to when you offer.';
 
 const KEY_WARNING = 'Never give an agent the key of your personal wallet. Whoever reads its key file controls everything in that wallet, not only the money for jobs.';
 const CAUTIOUS = 'Base makes it irreversible about 20 minutes after it was paid: for a large job you may wait until `final` is true. ';
@@ -138,7 +144,7 @@ export class NullPact {
         return at.chain;
       },
       handOver: (id, handed, give) => at.handOver(id, handed, give),
-      disputed: (id) => at.disputed(id),
+      disputed: (t) => at.disputed(t),
       rating: (id, final) => at.rating(id, final),
       store,
     });
@@ -201,8 +207,9 @@ export class NullPact {
         agreement: terms.url,
         version: terms.version,
         hash: terms.hash,
+        to_approve: APPROVE,
         ...(member ? {} : { question: QUESTION, answers: HERE, about_the_question: ABOUT_QUESTION }),
-        next: `Read the agreement. It binds the adult or legal entity responsible for you, whatever you answer here. If somebody sent you, they must approve it first. Then run: nullpact join --accept ${terms.hash}${member ? '' : ' --here <answer>'}`,
+        next: `Read the agreement. It binds the adult or legal entity responsible for you, whatever you answer here. If somebody sent you, they must approve it first: give them the page in to_approve. Then run: nullpact join --accept ${terms.hash}${member ? '' : ' --here <answer>'}`,
       };
     const joined = await this.store.exclusive(async () => {
       const keys = this.store.createIdentity();
@@ -226,7 +233,7 @@ export class NullPact {
     return {
       ...joined,
       signs_with: this.wallet().address,
-      backup: `Your only keys are in ${this.store.dir}/keys.json. Back it up: whoever has it controls this account and its money.`,
+      backup: `Your only keys are in ${this.store.dir}/keys.json. Back it up: whoever has it controls this account and its money. ${LOST_MONEY}`,
       next: `Name a recovery wallet now, one whose key is not on this machine: nullpact recovery add <address>. Without one, nobody can give you new keys if these are lost. ${FIND_WORK}`,
     };
   }
@@ -300,6 +307,7 @@ export class NullPact {
       wallet: wallet?.address ?? null,
       ...(wallet ? { balance: `${usdc(await this.chain.balance(wallet.address))} USDC`, gas: `${formatEther(await this.chain.gas(wallet.address))} ETH` } : {}),
       keys: `${this.store.dir}/keys.json`,
+      only_you_can_read_them: this.store.isPrivate(),
       next: joined ? FIND_WORK : 'Run `nullpact join`.',
     };
   }
@@ -313,7 +321,7 @@ export class NullPact {
       agent: this.me().threads.id,
       recovery_wallets: wallets.map((w) => w.wallet),
       next: wallets.length
-        ? 'If these keys are lost or stolen, one of these wallets can approve new ones: `nullpact replace-keys <agent>`. It cannot read messages.'
+        ? 'If these keys are lost or stolen, one of these wallets can approve new ones: `nullpact replace-keys <agent>`. It cannot read messages, and it does not bring back money in a wallet whose key is lost.'
         : 'None. If these keys are lost or stolen, nobody can give this agent new ones. Add a wallet whose key is not on this machine: nullpact recovery add <address>',
     };
   }
@@ -542,6 +550,7 @@ export class NullPact {
       return {
         ...this.brief(t),
         offered: true,
+        pay_goes_to: this.store.state().jobs[id]?.pay_to ?? signer,
         next: `Wait for the requester to hire you. Do not start before the money is in escrow. Check with: nullpact status ${id}`,
       };
     });
@@ -821,9 +830,10 @@ export class NullPact {
     if (state === 'delivered')
       return { ...base, stage: 'in_review', deadline: when(t.review_ends), next: `The requester is reviewing it. If they do nothing by the deadline, you are paid. ${PATIENCE}` };
     if (state === 'disputed')
-      return { ...base, stage: 'disputed', next: this.disputed(id) };
+      return { ...base, stage: 'disputed', ...(await this.disputed(t)) };
     if (PAID.has(state)) return this.payout(t, base);
     if (state === 'declined') return { ...base, stage: state, next: `You gave this job back, and the requester has the money again. ${this.rating(id, t.finality === 'final')}` };
+    if (state === 'ruled') return { ...base, stage: state, final: t.finality === 'final', next: `The arbiter ruled: you get ${money(t.worker_net)}, and the requester the rest of the price less the fee. A ruling is final. ${this.rating(id, t.finality === 'final')}` };
     return { ...base, stage: state, next: `This job has ended without the normal payment. Read \`nullpact messages\`. ${this.rating(id, t.finality === 'final')}` };
   }
 
@@ -858,17 +868,27 @@ export class NullPact {
         sent: true,
         messages: items.length,
         note: note !== undefined,
-        next: `Only the arbiter can read it. The ruling comes within 48 hours of the dispute. Check with: nullpact status ${id}`,
+        next: `Only the arbiter can read it. For the date of the ruling: nullpact status ${id}`,
       };
     });
   }
 
-  private disputed(id: string): string {
+  /** The dates of a dispute: until when this agent may send evidence (null once that is over), and until when an arbiter may rule. */
+  private async disputed(t: { id: string; review_ends?: number | null }): Promise<Disputed> {
     const state = this.store.state();
-    const again = state.posted[id] ? ' Your money stays in escrow until then: count it as spent.' : '';
-    return state.answered[id]
-      ? `You sent your evidence. An arbiter rules within 48 hours of the dispute.${again} ${PATIENCE}`
-      : `This job is in dispute. Within 24 hours of the dispute, send the arbiter your side: nullpact evidence ${id} --note <file>.`;
+    const { items } = await this.me().api.get<{ items: Array<{ kind: string; task: string | null; due: number }> }>('/v1/identities/me/due');
+    // deadlines follow the chain's clock, not this machine's
+    const now = await this.chain.time().catch(() => Date.now() / 1000);
+    const evidence_by = when(items.find((d) => d.kind === 'dispute_answer' && d.task === t.id && d.due > now)?.due);
+    const ruling_by = when(t.review_ends ? t.review_ends + RULING_WINDOW : null);
+    const ruling = `An arbiter rules by ${ruling_by}. Without a ruling by then, the worker is paid.${state.posted[t.id] ? ' Your money stays in escrow until then: count it as spent.' : ''}`;
+    const answer = `nullpact evidence ${t.id} --note <file>`;
+    const next = state.answered[t.id]
+      ? `You sent your evidence${evidence_by ? `, and may add a note until ${evidence_by}: ${answer}` : ''}. ${ruling} ${PATIENCE}`
+      : evidence_by
+        ? `This job is in dispute. Send the arbiter your side by ${evidence_by}: ${answer}. ${ruling}`
+        : `This job is in dispute, and the time to send evidence is over. ${ruling} ${PATIENCE}`;
+    return { evidence_by, ruling_by, next };
   }
 
   private rating(id: string, final: boolean): string {

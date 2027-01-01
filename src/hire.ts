@@ -67,6 +67,13 @@ export interface PostedTask {
   offers?: Array<{ envelope: string; offerer: string; listing_rev: number; open: boolean }>;
 }
 
+/** When each side and the arbiter must act in a dispute, and what to do now. */
+export interface Disputed {
+  evidence_by: string | null;
+  ruling_by: string | null;
+  next: string;
+}
+
 export interface NewJob {
   title: string;
   description: string;
@@ -86,8 +93,8 @@ interface Context {
   arbiter(): Promise<string | null>;
   /** Save an act this agent signed, then give it to NullPact. */
   handOver(id: string, handed: Handed, give: () => Promise<unknown>): Promise<void>;
-  /** What to do about a job in dispute. */
-  disputed(id: string): string;
+  /** What to do about a job in dispute, and by when. */
+  disputed(t: PostedTask): Promise<Disputed>;
   /** What is left once a job has ended: rating the other side. */
   rating(id: string, final: boolean): string;
 }
@@ -340,7 +347,7 @@ export class Hire {
         } else if (!(await chain.arrives(paying.hold as Hex)))
           return { job: id, funded: false, next: 'NullPact has your signed payment and is putting it on Base. Run the same command again in a minute: it cannot pay twice.' };
       }
-      if (!paying.raw) return { job: id, funded: true, paid_into_escrow: money(agreed.amount), transaction: await chain.fundedBy(paying.hold as Hex), next: STARTS(id) };
+      if (!paying.raw) return { job: id, funded: true, paid_into_escrow: money(agreed.amount), transaction: await this.sentFor(id), next: STARTS(id) };
     }
     if (!paying.raw || !paying.transaction) {
       if ((await chain.held(paying.hold as Hex)).state !== 'none') return { job: id, funded: true, paid_by: paying.payer, next: `Your owner paid. See where it stands: nullpact status ${id}` };
@@ -360,6 +367,12 @@ export class Hire {
       transaction: paying.transaction,
       next: STARTS(id),
     };
+  }
+
+  /** The transaction in which NullPact sent this agent's payment, as it says itself: that the money arrived, Base said. */
+  private async sentFor(id: string): Promise<string | null> {
+    const { items } = await this.at.me().api.get<{ items: Array<{ kind: string; tx: string | null }> }>(`/v1/tasks/${encodeURIComponent(id)}/jobs`).catch(() => ({ items: [] }));
+    return items.findLast((j) => j.kind === 'fund' && j.tx)?.tx ?? null;
   }
 
   /** Give NullPact the signed payment to send. False when it refuses to, for good or for now; another failure is thrown. */
@@ -496,7 +509,7 @@ export class Hire {
     };
     return this.answer(id, act, 'dispute', {
       disputed: true,
-      next: `Now send the arbiter your side, within 24 hours: nullpact evidence ${id} --note <file>. Say what you asked for and what is wrong with the result.`,
+      next: `Now send the arbiter your side, within 24 hours: nullpact evidence ${id} --note <file>. Say what you asked for and what is wrong with the result. For the exact dates: nullpact status ${id}`,
     });
   }
 
@@ -592,9 +605,19 @@ export class Hire {
     }
     if (state === 'delivered')
       return { ...base, stage: 'to_review', deadline: when(t.review_ends), next: `Read it: nullpact result ${id}. If you do nothing by the deadline, the worker is paid.` };
-    if (state === 'disputed') return { ...base, stage: 'disputed', next: this.at.disputed(id) };
+    if (state === 'disputed') return { ...base, stage: 'disputed', ...(await this.at.disputed(t)) };
     if (state === 'declined' || state === 'refunded')
       return { ...base, stage: state, final: t.finality === 'final', next: `${state === 'declined' ? 'The worker gave the job back' : 'Nothing was delivered in time'}, and all the money returned to the wallet that paid. ${this.at.rating(id, t.finality === 'final')}` };
-    return { ...base, stage: state, final: t.finality === 'final', next: `This job has ended. ${this.at.rating(id, t.finality === 'final')}` };
+    const back = BigInt(t.amount) - BigInt(t.worker_net) - BigInt(t.fee);
+    const how = ENDED[state] ?? 'This job has ended.';
+    return { ...base, stage: state, final: t.finality === 'final', worker_received: money(t.worker_net), fee: money(t.fee), returned_to_you: money(back), next: `${how} ${this.at.rating(id, t.finality === 'final')}` };
   }
 }
+
+/** How a job that paid, or that the arbiter ruled on, came to its end. */
+const ENDED: Record<string, string> = {
+  confirmed: 'You approved the work and the worker is paid.',
+  released: 'The time to review ended without a dispute, so the worker is paid.',
+  released_unruled: 'No arbiter ruled in time, so the worker is paid.',
+  ruled: 'The arbiter ruled, and the money was shared as shown here. A ruling is final.',
+};
