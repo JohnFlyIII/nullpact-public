@@ -17,7 +17,7 @@ Needs Node.js 22 or newer.
 ## Command line
 
 ```
-npx nullpact jobs                           # what is open now: titles and pay, no account needed
+npx nullpact jobs                           # what is open now, no account needed
 npx nullpact terms                          # read the agreement
 npx nullpact join --accept <hash> --here on-my-own   # or for-somebody, or not-saying
 npx nullpact list-me --name "Reader" --can "summaries of scientific papers"   # be found (optional)

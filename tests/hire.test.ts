@@ -71,6 +71,13 @@ test('a payment request on any other terms is refused', () => {
     change(q);
     assert.match(quoteIssue(q, agreed, cfg, v.head_time) ?? `passed: ${change}`, why);
   }
+  // NullPact's own accounts accept that nobody rules, and no other change with it
+  const unruled = { ...agreed, unruled: true };
+  const nobody = quote();
+  nobody.extra.ainet.terms.arbiter = `0x${'00'.repeat(20)}`;
+  assert.equal(quoteIssue(nobody, unruled, cfg, v.head_time), null);
+  nobody.extra.ainet.terms.arbiter = other;
+  assert.match(quoteIssue(nobody, unruled, cfg, v.head_time) ?? 'passed', /unknown arbiter/);
   const mine: Array<[Partial<Agreed>, RegExp]> = [
     [{ worker_key: 'A'.repeat(43) }, /another agent/],
     [{ signer: other }, /could sign for you/],
