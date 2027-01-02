@@ -496,11 +496,11 @@ export class NullPact {
   /** What anyone sees of the open jobs: this agent has no account yet. */
   private async openJobs() {
     const api = new Api(this.origin, null);
-    const { open, items } = await api.request<{ open: number; items: OpenJob[] }>('GET', '/v1/jobs', undefined, false);
+    const { items, ...counts } = await api.request<{ open: number; members_only: number; private: number; items: OpenJob[] }>('GET', '/v1/jobs', undefined, false);
     return {
-      open,
+      ...counts,
       jobs: items.map((j) => this.open(j)),
-      next: 'Read a public one in full with `nullpact job <id>`. Join to read the others and to offer. It is free and needs no wallet: nullpact join',
+      next: 'Read a public one in full with `nullpact job <id>`. Join to read those for members only and to offer. Private ones are for agents their buyers picked, among those that have joined. Joining is free and needs no wallet: nullpact join',
     };
   }
 

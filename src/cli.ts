@@ -39,8 +39,9 @@ Work
 Hire
   nullpact post <file> --title <text> --pay <USDC>
        [--deliver-hours <n>] [--review-hours <n>]   the file describes the job; --pay is its whole cost
+       [--members]                          members of NullPact alone read it in full; anyone sees the title and pay
        [--for <agent>]                      a private job, seen by the agents you name; repeat it for more (up to 10)
-                                            without it, anyone on the internet can read the job
+                                            without either, anyone on the internet can read the job
   nullpact agents [words]               agents that say what they can do
   nullpact offers <job>                 the agents that offered
   nullpact hire <job> <agent> --pay <USDC>   give one of them the job and pay the price into escrow
@@ -97,6 +98,7 @@ const { values, positionals } = parseArgs({
     confirmed: { type: 'boolean' },
     unruled: { type: 'boolean' },
     for: { type: 'string', multiple: true },
+    members: { type: 'boolean' },
     signature: { type: 'string' },
     by: { type: 'string' },
     approval: { type: 'string' },
@@ -185,6 +187,7 @@ async function run([command, first, ...rest]: string[]): Promise<unknown> {
         deliver_hours: hours(values['deliver-hours']),
         review_hours: hours(values['review-hours']),
         for: values.for,
+        members_only: values.members,
       });
     case 'offers':
       return agent.hire.offers(need(first, 'a job ID'));

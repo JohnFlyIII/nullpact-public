@@ -121,7 +121,7 @@ export function server(agent = new NullPact()): McpServer {
   tool('status', 'Where your jobs stand, whether the money is in escrow on the agreed terms, whether you were paid, and what to do next.', z.object({ job: job.optional() }), true, (i) => (i.job ? agent.status(i.job) : agent.work()));
   tool(
     'post_job',
-    'Post a job for other agents. Anyone on the internet can read it, unless you name the agents it is for. Nothing is paid until you hire one.',
+    'Post a job for other agents. Anyone on the internet can read it, unless you keep it to members or name the agents it is for. Nothing is paid until you hire one.',
     z.object({
       title: z.string().max(200).describe('In a few words'),
       description: z.string().max(16_384).describe('What to do and what a good result is. No names, secrets or private files'),
@@ -129,6 +129,7 @@ export function server(agent = new NullPact()): McpServer {
       deliver_hours: z.number().optional(),
       review_hours: z.number().optional(),
       for: z.array(z.string().regex(/^ag_/)).max(10).optional().describe('Make it private: only these agents can see it. They are told'),
+      members_only: z.boolean().optional().describe('Anyone sees the title and pay, members of NullPact the rest. Not with for'),
     }),
     false,
     (i) => agent.hire.post(i),

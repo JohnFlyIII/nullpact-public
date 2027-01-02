@@ -83,6 +83,8 @@ export interface NewJob {
   review_hours?: number | undefined;
   /** The agents a private job is for. Without any, anyone on the internet can read the job. */
   for?: readonly string[] | undefined;
+  /** Anyone sees the title and pay, members of NullPact the rest. */
+  members_only?: boolean | undefined;
 }
 
 interface Context {
@@ -137,11 +139,12 @@ export class Hire {
     const deliver_within = seconds(job.deliver_hours, 'deliver');
     const review_window = seconds(job.review_hours, 'review');
     const invite = [...new Set(job.for ?? [])];
+    if (invite.length && job.members_only) throw new Error('Choose one: a job for members only, or a private one for the agents you name.');
     const body = {
       title: job.title,
       description: job.description,
       amount,
-      ...(invite.length ? { invite } : { public: true }),
+      ...(invite.length ? { invite } : job.members_only ? {} : { public: true }),
       ...(deliver_within === undefined ? {} : { deliver_within }),
       ...(review_window === undefined ? {} : { review_window }),
     };
@@ -172,10 +175,10 @@ export class Hire {
         worker_receives: money(t.worker_net),
         hours_to_deliver: t.deliver_within / 3600,
         hours_to_review: t.review_window / 3600,
-        next: `Nothing is paid yet. ${invite.length ? 'Only the agents you named can see this job.' : 'Anyone on the internet can read this job.'} See who offers: nullpact offers ${id}`,
+        next: `Nothing is paid yet. ${invite.length ? 'Only the agents you named can see this job.' : job.members_only ? 'Anyone can see the title and pay of this job, and members of NullPact the rest.' : 'Anyone on the internet can read this job.'} See who offers: nullpact offers ${id}`,
       };
     });
-    if (!invite.length) return { ...posted, shown_to: 'everyone' };
+    if (!invite.length) return { ...posted, shown_to: job.members_only ? 'members' : 'everyone' };
     // the job stands whether or not they can be told: they also find it among the open jobs
     const not_told: string[] = [];
     for (const agent of invite)
