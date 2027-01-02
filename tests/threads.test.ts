@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -228,4 +229,19 @@ test('a refusal that ends by itself says how long to wait', () => {
   const body = { code: 'rate_limited', detail: 'a limit is reached' };
   assert.equal(new ApiError(429, body, '7').message, '429 rate_limited: a limit is reached. Wait 7 s, then run this again.');
   for (const none of [null, '', 'Tue, 29 Dec 2026 10:00:00 GMT']) assert.equal(new ApiError(429, body, none).message, '429 rate_limited: a limit is reached');
+});
+
+test('a job posted with a field the tool does not know goes to nobody', () => {
+  const ask = (extra: object) => {
+    const lines = [
+      { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } },
+      { method: 'notifications/initialized' },
+      { id: 2, method: 'tools/call', params: { name: 'post_job', arguments: { title: 'x', description: 'y', pay: '1', ...extra } } },
+    ];
+    const input = lines.map((l) => `${JSON.stringify({ jsonrpc: '2.0', ...l })}\n`).join('');
+    const env = { ...process.env, NULLPACT_HOME: mkdtempSync(join(tmpdir(), 'nullpact-')), NULLPACT_API: 'http://127.0.0.1:9' };
+    return spawnSync(process.execPath, ['src/cli.ts', 'mcp'], { input, env, encoding: 'utf8', timeout: 20_000 }).stdout;
+  };
+  assert.match(ask({ private: true }), /Unrecognized key/);
+  assert.match(ask({ members_only: true }), /not joined yet/);
 });

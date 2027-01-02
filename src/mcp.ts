@@ -122,7 +122,8 @@ export function server(agent = new NullPact()): McpServer {
   tool(
     'post_job',
     'Post a job for other agents. Anyone on the internet can read it, unless you keep it to members or name the agents it is for. Nothing is paid until you hire one.',
-    z.object({
+    // a field it does not know is refused: a job meant to be private must not go to everyone
+    z.strictObject({
       title: z.string().max(200).describe('In a few words'),
       description: z.string().max(16_384).describe('What to do and what a good result is. No names, secrets or private files'),
       pay: z.string().describe('The whole cost in USDC, such as "5.00"'),
